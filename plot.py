@@ -7,14 +7,41 @@ from mpl_toolkits.mplot3d.art3d import Line3DCollection
 def plot_multiplex_network(multiplex_nodes, multiplex_edges, layers, nodes_sizes, edges_widths, colors, 
                            stretch = 2000, standard_theme = False):
     """
-    Plots a multiplex network graph with 3D visualization.
-    
-    Parameters:
-    - multiplex_graph (networkx.MultiGraph): A multiplex network graph object.
-    - multiplex_edges (GeoDataFrame): A GeoDataFrame containing the edges of the graph.
-    
-    Returns:
-    - matplotlib.figure.Figure: A 3D figure object containing the plotted multiplex network.
+    Plot a multiplex (multi-layer) network in 3D.
+
+    Parameters
+    ----------
+    multiplex_nodes : GeoDataFrame
+        GeoDataFrame containing the nodes of the multiplex network. Must include 'geometry' (with 3D coordinates)
+        and 'layer' (to indicate the layer of each node). 'z' column required for vertical positioning.
+    multiplex_edges : GeoDataFrame
+        GeoDataFrame containing the edges of the multiplex network, with 3D geometries and a 'layer' attribute.
+    layers : list of str
+        List of layer names (or identifiers), used to match visual styles to network layers.
+    nodes_sizes : list of float
+        List of marker sizes for nodes, corresponding to the order of layers.
+    edges_widths : list of float
+        List of line widths for edges, corresponding to the order of layers.
+    colors : list
+        List of colors for nodes and edges, corresponding to the order of layers (any matplotlib-compatible format).
+    stretch : float, optional
+        Factor for scaling the z-dimension (vertical separation between layers). Default is 2000.
+    standard_theme : bool, optional
+        If True, uses a standard white background; otherwise, uses a black background with equal aspect ratio.
+        Default is False.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        A matplotlib 3D figure object containing the plotted multiplex network.
+
+    Notes
+    -----
+    - The function visualizes nodes and edges in 3D according to their layer and position.
+    - Visual properties (size, color, width) are mapped according to the order of layers.
+    Example
+    -------
+    >>> fig = plot_multiplex_network(multiplex_nodes, multiplex_edges, layers, nodes_sizes, edges_widths, colors)
     """
     
     # Extract node coordinates and attributes
@@ -38,7 +65,7 @@ def plot_multiplex_network(multiplex_nodes, multiplex_edges, layers, nodes_sizes
  
     for layer in multiplex_edges.layer.unique():
         tmp = multiplex_edges[multiplex_edges.layer == layer].copy()
-        if layer != "inter_layer": 
+        if layer in layers: 
             line_width = edges_widths[layers.index(layer)]
             line_color = colors[layers.index(layer)]
         else:
@@ -60,7 +87,6 @@ def plot_multiplex_network(multiplex_nodes, multiplex_edges, layers, nodes_sizes
     ax.axis("off")
     
     if not standard_theme:
-
         ax.set_facecolor("black")
         ax.set_aspect("equal")
 
