@@ -1,8 +1,8 @@
-"""Network and nearest-neighbour utilities used across the package."""
+"""Street networks as GeoDataFrames: graphs, nearest nodes and walking distances."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 
 import geopandas as gpd
 import networkx as nx
@@ -18,7 +18,7 @@ def reset_index_graph_gdfs(
     node_id: str = "nodeID",
     edge_id: str = "edgeID",
 ) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
-    """Return graph GeoDataFrames with explicit integer node and edge ID columns."""
+    """Copies of the network GeoDataFrames indexed by explicit node and edge ID columns."""
     nodes = nodes_gdf.copy().reset_index(drop=True)
     edges = edges_gdf.copy().reset_index(drop=True)
     if node_id not in nodes.columns:
@@ -32,32 +32,13 @@ def reset_index_graph_gdfs(
     return nodes, edges
 
 
-def nearest_index(geometry, candidates: gpd.GeoDataFrame) -> int:
-    """Return the index label of the nearest geometry in ``candidates``."""
+def nearest_distance_and_index(geometry, candidates: gpd.GeoDataFrame) -> tuple[float, object]:
+    """Distance to, and index label of, the geometry of ``candidates`` nearest to ``geometry``."""
     if candidates.empty:
         raise ValueError("candidates is empty")
-    try:
-        query_result = candidates.sindex.nearest(geometry, return_all=False)
-        # GeoPandas/Shapely can return ndarray shaped (2, n) or tuple depending on versions.
-        if isinstance(query_result, tuple):
-            idx_pos = int(query_result[1][0])
-        else:
-            idx_pos = int(query_result[1][0])
-        return candidates.index[idx_pos]
-    except Exception:
-        distances = candidates.geometry.distance(geometry)
-        return distances.idxmin()
-
-
-def nearest_distance_and_index(geometry, candidates: gpd.GeoDataFrame) -> tuple[float, int]:
-    """Return nearest distance and index label."""
-    idx = nearest_index(geometry, candidates)
-    return float(candidates.loc[[idx]].distance(geometry).iloc[0]), idx
-
-
-def min_distance_geometry_gdf(geometry, candidates: gpd.GeoDataFrame) -> tuple[float, int]:
-    """Backward-compatible alias for nearest distance/index."""
-    return nearest_distance_and_index(geometry, candidates)
+    distances = candidates.geometry.distance(geometry)
+    label = distances.idxmin()
+    return float(distances.loc[label]), label
 
 
 def assign_nearest_node(
@@ -66,20 +47,36 @@ def assign_nearest_node(
     *,
     node_id: str = "nodeID",
     output_column: str = "node",
+    distance_column: str | None = None,
 ) -> gpd.GeoDataFrame:
-    """Assign each point geometry to the nearest node ID."""
+    """Copy of ``points_gdf`` with the ID of the nearest node (and, optionally, its distance)."""
     if node_id not in nodes_gdf.columns:
         raise KeyError(f"{node_id!r} not found in nodes_gdf")
+    if nodes_gdf.crs != points_gdf.crs:
+        nodes_gdf = nodes_gdf.to_crs(points_gdf.crs)
     points = points_gdf.copy()
-    if points.crs != nodes_gdf.crs:
-        nodes_gdf = nodes_gdf.to_crs(points.crs)
-    nearest_labels = [nearest_index(geom, nodes_gdf) for geom in points.geometry]
-    points[output_column] = [nodes_gdf.loc[label, node_id] for label in nearest_labels]
+    probes = gpd.GeoDataFrame(geometry=points.geometry.values, crs=points.crs)
+    nearest = gpd.sjoin_nearest(
+        probes,
+        gpd.GeoDataFrame(
+            {"_node": nodes_gdf[node_id].to_numpy()},
+            geometry=nodes_gdf.geometry.values,
+            crs=nodes_gdf.crs,
+        ),
+        how="left",
+        distance_col="_distance",
+    )
+    nearest = nearest[~nearest.index.duplicated(keep="first")]  # equidistant nodes
+    points[output_column] = nearest["_node"].to_numpy()
+    if distance_column:
+        points[distance_column] = nearest["_distance"].to_numpy()
     return points
 
 
-def nodes_from_edges(edges_gdf: gpd.GeoDataFrame, *, precision: int = 6) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
-    """Derive endpoint nodes and ``u``/``v`` columns from LineString edges."""
+def nodes_from_edges(
+    edges_gdf: gpd.GeoDataFrame, *, precision: int = 6
+) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
+    """End-point nodes of LineString edges, and the edges with ``u``/``v`` columns."""
     edges = edges_gdf.copy().reset_index(drop=True)
     records: dict[tuple[float, float], int] = {}
     geometries: list[Point] = []
@@ -102,34 +99,29 @@ def nodes_from_edges(edges_gdf: gpd.GeoDataFrame, *, precision: int = 6) -> tupl
 
     edges["u"] = us
     edges["v"] = vs
-    nodes = gpd.GeoDataFrame({"nodeID": list(range(len(geometries))), "geometry": geometries}, geometry="geometry", crs=edges.crs)
+    nodes = gpd.GeoDataFrame(
+        {"nodeID": list(range(len(geometries))), "geometry": geometries},
+        geometry="geometry",
+        crs=edges.crs,
+    )
     nodes["x"] = nodes.geometry.x
     nodes["y"] = nodes.geometry.y
     return nodes, edges
 
 
-def ensure_edge_endpoints(
-    nodes_gdf: gpd.GeoDataFrame,
-    edges_gdf: gpd.GeoDataFrame,
-    *,
-    node_id: str = "nodeID",
-) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
-    """Ensure an edge GeoDataFrame has ``u`` and ``v`` endpoint columns."""
-    nodes = nodes_gdf.copy()
+def _with_endpoints(
+    nodes_gdf: gpd.GeoDataFrame, edges_gdf: gpd.GeoDataFrame, *, node_id: str
+) -> gpd.GeoDataFrame:
+    """Edges with ``u``/``v``: as given, or the nodes nearest to their end points."""
+    if {"u", "v"}.issubset(edges_gdf.columns):
+        return edges_gdf
     edges = edges_gdf.copy()
-    if {"u", "v"}.issubset(edges.columns):
-        return nodes, edges
-    if node_id not in nodes.columns:
-        nodes[node_id] = np.arange(len(nodes), dtype=int)
-    start_nodes = []
-    end_nodes = []
-    for geom in edges.geometry:
-        coords = list(geom.coords)
-        start_nodes.append(nodes.loc[nearest_index(Point(coords[0]), nodes), node_id])
-        end_nodes.append(nodes.loc[nearest_index(Point(coords[-1]), nodes), node_id])
-    edges["u"] = start_nodes
-    edges["v"] = end_nodes
-    return nodes, edges
+    for column, position in (("u", 0), ("v", -1)):
+        ends = gpd.GeoDataFrame(
+            geometry=[Point(line.coords[position]) for line in edges.geometry], crs=edges.crs
+        )
+        edges[column] = assign_nearest_node(ends, nodes_gdf, node_id=node_id)["node"].to_numpy()
+    return edges
 
 
 def gdfs_to_multigraph(
@@ -138,13 +130,17 @@ def gdfs_to_multigraph(
     *,
     node_id: str = "nodeID",
 ) -> nx.MultiGraph:
-    """Build a NetworkX MultiGraph from node and edge GeoDataFrames."""
+    """NetworkX MultiGraph of a network, with the GeoDataFrames' columns as attributes."""
     nodes, edges = reset_index_graph_gdfs(nodes_gdf, edges_gdf, node_id=node_id)
-    nodes, edges = ensure_edge_endpoints(nodes, edges, node_id=node_id)
+    edges = _with_endpoints(nodes, edges, node_id=node_id)
     graph = nx.MultiGraph()
 
     for _, row in nodes.iterrows():
-        attrs = {col: row[col] for col in nodes.columns if col != node_id and not isinstance(row[col], list) and pd.notna(row[col])}
+        attrs = {
+            col: row[col]
+            for col in nodes.columns
+            if col != node_id and not isinstance(row[col], list) and pd.notna(row[col])
+        }
         graph.add_node(row[node_id], **attrs)
 
     for _, row in edges.iterrows():
@@ -157,63 +153,74 @@ def gdfs_to_multigraph(
     return graph
 
 
-def shortest_path_costs(
-    graph: nx.Graph,
+def network_distances(
+    nodes_gdf: gpd.GeoDataFrame,
+    edges_gdf: gpd.GeoDataFrame,
     sources: Sequence,
+    *,
+    cutoff: float,
     targets: Sequence | None = None,
-    *,
-    weight: str = "length",
+    node_id: str = "nodeID",
+    weight: str | None = None,
+    batch_size: int = 64,
 ) -> pd.DataFrame:
-    """Compute shortest-path costs from sources to targets."""
-    if targets is None:
-        targets = list(graph.nodes)
-    rows = []
-    for source in sources:
-        costs = nx.single_source_dijkstra_path_length(graph, source, weight=weight)
-        for target in targets:
-            rows.append({"source": source, "target": target, "cost": costs.get(target, np.inf)})
-    return pd.DataFrame(rows)
+    """Shortest network distances from each source node to the nodes within ``cutoff``.
 
+    The network is undirected; ``weight`` is an edge column (the geometry length if ``None``).
+    Computed with SciPy's Dijkstra, ``batch_size`` sources at a time.
 
-def walking_time_to_stops(
-    graph: nx.Graph,
-    source,
-    stop_nodes: Iterable,
-    *,
-    walking_speed: float = 4000,
-    weight: str = "length",
-) -> dict:
-    """Return walking time in minutes from a source node to multiple stop nodes."""
-    if walking_speed <= 0:
-        raise ValueError("walking_speed must be positive")
-    stop_nodes = list(stop_nodes)
-    lengths = nx.single_source_dijkstra_path_length(graph, source, weight=weight)
-    return {
-        node: (lengths.get(node, np.inf) * 60.0 / walking_speed)
-        for node in stop_nodes
-    }
-
-
-def from_nx_to_igraph(graph: nx.Graph, weight: str = "length"):
-    """Convert NetworkX graph to igraph when python-igraph is installed.
-
-    This is provided for legacy compatibility. The package itself uses NetworkX and does not
-    require ``python-igraph``.
+    Returns
+    -------
+    pandas.DataFrame
+        ``source``, ``target`` (node IDs) and ``distance``, for every target reached within
+        ``cutoff`` (only those in ``targets``, if given).
     """
-    try:
-        import igraph as ig  # type: ignore
-    except ImportError as exc:
-        raise ImportError("Install gtfs-access[igraph] to use from_nx_to_igraph") from exc
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import dijkstra
 
-    mapping = {node: idx for idx, node in enumerate(graph.nodes())}
-    ig_graph = ig.Graph()
-    ig_graph.add_vertices(len(mapping))
-    edge_tuples = []
-    weights = []
-    for u, v, data in graph.edges(data=True):
-        edge_tuples.append((mapping[u], mapping[v]))
-        weights.append(float(data.get(weight, 1.0)))
-    ig_graph.add_edges(edge_tuples)
-    ig_graph.es["weight"] = weights
-    ig_graph.vs["name"] = list(mapping.keys())
-    return ig_graph
+    ids = pd.Index(nodes_gdf[node_id].to_numpy())
+    if not ids.is_unique:
+        raise ValueError(f"{node_id!r} must be unique")
+    edges = _with_endpoints(nodes_gdf, edges_gdf, node_id=node_id)
+    lengths = edges.geometry.length if weight is None else edges[weight].astype(float)
+    u = ids.get_indexer(edges["u"])
+    v = ids.get_indexer(edges["v"])
+    valid = (u >= 0) & (v >= 0)
+    n = len(ids)
+    # Parallel edges: the sparse matrix would sum their lengths, so keep the shortest per pair.
+    pairs = pd.DataFrame(
+        {"a": np.minimum(u, v)[valid], "b": np.maximum(u, v)[valid], "w": lengths.to_numpy()[valid]}
+    )
+    pairs = pairs.groupby(["a", "b"], as_index=False)["w"].min()
+    pairs["w"] = pairs["w"].clip(lower=1e-9)  # zero-length edges would vanish from the matrix
+    matrix = coo_matrix((pairs["w"], (pairs["a"], pairs["b"])), shape=(n, n)).tocsr()
+
+    source_positions = ids.get_indexer(pd.Index(pd.unique(np.asarray(sources))))
+    if (source_positions < 0).any():
+        raise KeyError("some sources are not nodes of the network")
+    target_positions = (
+        None if targets is None else ids.get_indexer(pd.Index(pd.unique(np.asarray(targets))))
+    )
+    if target_positions is not None:
+        target_positions = target_positions[target_positions >= 0]
+
+    frames = []
+    for start in range(0, len(source_positions), batch_size):
+        batch = source_positions[start : start + batch_size]
+        distances = dijkstra(matrix, directed=False, indices=batch, limit=cutoff)
+        if target_positions is not None:
+            distances = distances[:, target_positions]
+        rows, cols = np.nonzero(np.isfinite(distances))
+        target_index = cols if target_positions is None else target_positions[cols]
+        frames.append(
+            pd.DataFrame(
+                {
+                    "source": ids[batch[rows]],
+                    "target": ids[target_index],
+                    "distance": distances[rows, cols],
+                }
+            )
+        )
+    if not frames:
+        return pd.DataFrame(columns=["source", "target", "distance"])
+    return pd.concat(frames, ignore_index=True)

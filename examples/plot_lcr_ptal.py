@@ -21,7 +21,7 @@ x0, y0 = c.x.min(), c.y.min()
 cols = np.rint((c.x - x0) / CELL).astype(int).to_numpy()
 rows = np.rint((c.y - y0) / CELL).astype(int).to_numpy()
 raster = np.zeros((rows.max() + 1, cols.max() + 1))
-raster[rows, cols] = ptal["ix"].fillna(0).to_numpy()
+raster[rows, cols] = ptal["ai"].fillna(0).to_numpy()
 smooth = gaussian_filter(raster, SIGMA_CELLS)
 
 xs = x0 + np.arange(raster.shape[1]) * CELL

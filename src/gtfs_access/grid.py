@@ -8,8 +8,6 @@ import geopandas as gpd
 import numpy as np
 from shapely.geometry import MultiPolygon, Polygon
 
-from .network import nearest_index
-
 
 def _validate_positive_side_length(side_length: float) -> float:
     side_length = float(side_length)
@@ -23,9 +21,11 @@ def _normalise_study_area(study_area):
         return None
     if isinstance(study_area, (Polygon, MultiPolygon)):
         return study_area
-    if hasattr(study_area, "unary_union"):
-        return study_area.unary_union
-    raise TypeError(f"study_area must be a Polygon, MultiPolygon, GeoSeries or GeoDataFrame; got {type(study_area).__name__}")
+    if hasattr(study_area, "union_all"):
+        return study_area.union_all()
+    raise TypeError(
+        f"study_area must be a Polygon, MultiPolygon, GeoSeries or GeoDataFrame; got {type(study_area).__name__}"
+    )
 
 
 def create_hex_grid(gdf: gpd.GeoDataFrame, side_length: float, study_area=None) -> gpd.GeoDataFrame:
@@ -45,7 +45,9 @@ def create_hex_grid(gdf: gpd.GeoDataFrame, side_length: float, study_area=None) 
         return gpd.GeoDataFrame(geometry=[], crs=gdf.crs)
 
     study_area = _normalise_study_area(study_area)
-    bounds_source = gpd.GeoSeries([study_area], crs=gdf.crs) if study_area is not None else gdf.geometry
+    bounds_source = (
+        gpd.GeoSeries([study_area], crs=gdf.crs) if study_area is not None else gdf.geometry
+    )
     xmin, ymin, xmax, ymax = bounds_source.total_bounds
 
     hex_height = math.sqrt(3) * side_length
@@ -62,7 +64,10 @@ def create_hex_grid(gdf: gpd.GeoDataFrame, side_length: float, study_area=None) 
         while y <= ymax + hex_height:
             angles = [math.radians(angle) for angle in range(0, 360, 60)]
             polygons.append(
-                Polygon((x + side_length * math.cos(angle), y + side_length * math.sin(angle)) for angle in angles)
+                Polygon(
+                    (x + side_length * math.cos(angle), y + side_length * math.sin(angle))
+                    for angle in angles
+                )
             )
             y += vertical_step
         x += horizontal_step
@@ -86,13 +91,17 @@ def create_square_grid(
         return gpd.GeoDataFrame(geometry=[], crs=gdf.crs)
 
     study_area = _normalise_study_area(study_area)
-    bounds_source = gpd.GeoSeries([study_area], crs=gdf.crs) if study_area is not None else gdf.geometry
+    bounds_source = (
+        gpd.GeoSeries([study_area], crs=gdf.crs) if study_area is not None else gdf.geometry
+    )
     xmin, ymin, xmax, ymax = bounds_source.total_bounds
 
     xs = np.arange(xmin, xmax + side_length, side_length)
     ys = np.arange(ymin, ymax + side_length, side_length)
     polygons = [
-        Polygon([(x, y), (x + side_length, y), (x + side_length, y + side_length), (x, y + side_length)])
+        Polygon(
+            [(x, y), (x + side_length, y), (x + side_length, y + side_length), (x, y + side_length)]
+        )
         for x in xs[:-1]
         for y in ys[:-1]
     ]
@@ -101,11 +110,6 @@ def create_square_grid(
         grid = grid.loc[grid.geometry.intersects(study_area)].copy()
     grid["cell_id"] = np.arange(len(grid), dtype=int)
     return grid.reset_index(drop=True)
-
-
-def create_grid_squares(gdf: gpd.GeoDataFrame, side_length: float = 200, study_area=None) -> gpd.GeoDataFrame:
-    """Backward-compatible alias for :func:`create_square_grid`."""
-    return create_square_grid(gdf, side_length=side_length, study_area=study_area)
 
 
 def assign_values_to_grid_cells(
@@ -146,21 +150,19 @@ def assign_values_to_grid_cells(
     return grid
 
 
-def assign_values_to_grid_cells_fromGDF(grid_gdf, other_gdf, value_column_name):
-    """Backward-compatible alias for :func:`assign_values_to_grid_cells`."""
-    return assign_values_to_grid_cells(grid_gdf, other_gdf, value_column_name)
-
-
 def fill_grid_from_nearest(grid: gpd.GeoDataFrame, column: str) -> gpd.GeoDataFrame:
-    """Fill missing grid-cell values using the nearest non-empty cell."""
+    """Fill the missing values of ``column`` with those of the nearest cell that has one."""
     grid = grid.copy()
     if column not in grid:
         raise KeyError(f"{column!r} not found in grid")
-    not_empty = grid.loc[~grid[column].isna()].copy()
-    if not_empty.empty:
+    missing = grid[column].isna()
+    if not missing.any() or missing.all():
         return grid
-    missing_index = grid.index[grid[column].isna()]
-    for idx in missing_index:
-        nearest = nearest_index(grid.at[idx, "geometry"].centroid, not_empty)
-        grid.at[idx, column] = not_empty.at[nearest, column]
+    empty = gpd.GeoDataFrame(geometry=grid.loc[missing].geometry.centroid, crs=grid.crs)
+    filled = gpd.GeoDataFrame(
+        {"_value": grid.loc[~missing, column]}, geometry=grid.loc[~missing].geometry, crs=grid.crs
+    )
+    nearest = gpd.sjoin_nearest(empty, filled, how="left")
+    nearest = nearest[~nearest.index.duplicated(keep="first")]
+    grid.loc[missing, column] = nearest["_value"].to_numpy()
     return grid

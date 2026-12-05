@@ -72,7 +72,9 @@ def test_services_on_date_applies_exceptions(tmp_path):
 
 def test_route_stop_graph(tmp_path):
     feed = read_feed(_write_feed(tmp_path))
-    supply = build_route_stop_graph(feed, "EPSG:3003", date=dt.date(2025, 1, 15), window=("08:00:00", "09:00:00"))
+    supply = build_route_stop_graph(
+        feed, "EPSG:3003", date=dt.date(2025, 1, 15), window=("08:00:00", "09:00:00")
+    )
     rs = supply.route_stops.set_index(["route_id", "direction_id", "stop_id"])
     assert rs.loc[("T", "0", "A"), "departures"] == 2
     assert rs.loc[("T", "0", "A"), "headway"] == pytest.approx(30)
@@ -85,6 +87,8 @@ def test_route_stop_graph(tmp_path):
     assert stops.loc["B", "mode"] == "tram"  # tram ranks above bus
     assert stops.loc["B", "dep_per_hour"] == pytest.approx(4)  # T0 x2, T1 x1, B x1
     assert str(supply.stops.crs) == "EPSG:3003"
+    assert supply.route_stops.crs == supply.rides.crs == supply.stops.crs
+    assert supply.rides.geometry.length.gt(0).all()  # straight lines between the two stops
 
 
 def test_route_frequency_on_segments():
@@ -112,7 +116,9 @@ def test_route_frequency_on_segments():
     # on the whole segment, L1 (drawn 5 m off the centreline) is missed and L2 is counted
     # through the shared end node: the transect fixes both
     assert whole.loc[0, "freq"] == 2
-    out = route_frequency_on(edges, routes, direction_column="direction_id", group_column="route_type", transect=10)
+    out = route_frequency_on(
+        edges, routes, direction_column="direction_id", group_column="route_type", transect=10
+    )
     assert out.loc[0, "freq"] == pytest.approx(5)  # (6 + 4) / 2 directions
     assert out.loc[1, "freq"] == pytest.approx(2)
     assert out.loc[0, "freq_0"] == 0 and out.loc[0, "freq_3"] == pytest.approx(5)
@@ -124,7 +130,11 @@ def test_desire_lines():
         {"stop_id": ["A", "B"]}, geometry=[Point(0, 0), Point(10, 0)], crs="EPSG:3003"
     )
     od = pd.DataFrame(
-        {"origin": ["A", "A", "B", "A", "X"], "destination": ["B", "B", "A", "A", "A"], "trips": [3, 5, 2, 9, 1]}
+        {
+            "origin": ["A", "A", "B", "A", "X"],
+            "destination": ["B", "B", "A", "A", "A"],
+            "trips": [3, 5, 2, 9, 1],
+        }
     )
     directed = desire_lines(od, stops)
     assert sorted(directed["trips"]) == [2, 8]
@@ -134,7 +144,7 @@ def test_desire_lines():
 
 
 def test_multiplex_links_stops_only_within_max_distance():
-    from gtfs_access import create_multiplex_gdfs
+    from gtfs_access import build_multiplex
 
     crs = "EPSG:3003"
     ped_nodes = gpd.GeoDataFrame(
@@ -152,14 +162,14 @@ def test_multiplex_links_stops_only_within_max_distance():
         crs=crs,
     )
     with pytest.warns(UserWarning, match="1 of 3 'bus' nodes"):
-        nodes, edges = create_multiplex_gdfs(ped_nodes, ped_edges, routes)
+        nodes, edges = build_multiplex(ped_nodes, ped_edges, routes)
     links = edges[edges["layer"] == "inter_layer"].sort_values("length")
     assert links["length"].tolist() == pytest.approx([10, 30])
     ped_ids = nodes.loc[nodes["layer"] == "ped"].set_index("nodeID")["m_nodeID"]
     assert links["u"].tolist() == [ped_ids[0], ped_ids[1]]
     assert links["time"].iloc[0] == pytest.approx(10 * 60 / 4000)
 
-    _, edges_all = create_multiplex_gdfs(ped_nodes, ped_edges, routes, max_link_distance=None)
+    _, edges_all = build_multiplex(ped_nodes, ped_edges, routes, max_link_distance=None)
     assert (edges_all["layer"] == "inter_layer").sum() == 3
     with pytest.raises(ValueError):
-        create_multiplex_gdfs(ped_nodes, ped_edges, routes, max_link_distance=0)
+        build_multiplex(ped_nodes, ped_edges, routes, max_link_distance=0)
