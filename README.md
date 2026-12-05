@@ -8,8 +8,8 @@ Public transport accessibility from GTFS feeds, with GeoDataFrames in and out:
   from `calendar` and `calendar_dates`, and a route-stop graph with headways and ride times;
 - **corridors**: public transport frequency on street segments, and origin–destination desire
   lines;
-- **multiplex networks**: the walking network plus one layer per mode, with centrality and
-  resilience measures.
+- **multiplex networks**: the walking network plus one layer per mode, with travel times,
+  isochrones, centrality and resilience measures.
 
 ## Install
 
@@ -108,6 +108,15 @@ from gtfs_access import build_multiplex, mode_resilience, multiplex_centrality
 m_nodes, m_edges = build_multiplex(nodes, edges, routes, study_area=boundary)
 centrality = multiplex_centrality(m_nodes, m_edges, approximate_k=500)
 removal = mode_resilience(m_nodes, m_edges)
+```
+
+Travel times and isochrones on the multiplex network, from points or node IDs:
+
+```python
+from gtfs_access import isochrone_grid, travel_times
+
+times = travel_times(m_nodes, m_edges, duomo_point)  # minutes, with expected waits
+grid = isochrone_grid(m_nodes, m_edges, duomo_point, side_length=100, study_area=boundary)
 ```
 
 `build_multiplex` links each stop on foot to the nearest street node within
