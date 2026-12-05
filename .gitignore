@@ -1,64 +1,44 @@
-
-__pycache__
-tests/cache
-docs/notebooks/cache
-docs/data
-docs/cache
-docs/output
-docs/notebooks/.ipynb_checkpoints
-cache
-
-.temp
-.pytest_cache
-
-*.7z
-*.dmg
-*.gz
-*.iso
-*.jar
-*.rar
-*.tar
-*.zip
- 
-*.log
-*.sql
-*.sqlite
- 
-.DS_Store
-.DS_Store?
-._*
-.Spotlight-V100
-.Trashes
-ehthumbs.db
-Thumbs.db
-
-
-
-# Byte-compiled / optimized / DLL files
+# Python
 __pycache__/
 *.py[cod]
-*$py.class
-
-
-# Distribution / packaging
-.Python
-env/
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
 *.egg-info/
-.installed.cfg
-*.egg
+.pytest_cache/
+.ruff_cache/
 
-# Sphinx documentation
-docs/_build/
-docs/generated/
-docs/api/
+# build artifacts
+build/
+dist/
+.eggs/
+
+# notebooks/cache/data outputs
+.ipynb_checkpoints/
+cache/
+docs/cache/
+docs/output/
+docs/data/
+
+# data archives and local databases
+*.zip
+*.7z
+*.gz
+*.rar
+*.tar
+*.sqlite
+*.gpkg
+*.shp
+*.dbf
+*.shx
+*.prj
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# local run configuration and scratch outputs
+server.properties
+picture*.jpg
+picture*.png
+docs/notebooks/
+obsolete.py
