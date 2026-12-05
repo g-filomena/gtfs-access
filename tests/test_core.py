@@ -283,3 +283,60 @@ def test_multiplex_metrics():
     assert "delta_largest_component_ratio" in resilience.columns
     mode = mode_resilience(nodes, edges, sample_size=None)
     assert list(mode["removed_group"]) == ["bus"]
+
+
+def _multiplex_line():
+    """Walk 0-1-2 (10 min each) and a bus 3-4 next to nodes 0 and 2 (5 min ride + 2 wait)."""
+    xy = {0: (0, 0), 1: (100, 100), 2: (200, 0), 3: (0, 0), 4: (200, 0)}
+    nodes = gpd.GeoDataFrame(
+        {
+            "m_nodeID": list(xy),
+            "layer": ["ped", "ped", "ped", "bus", "bus"],
+        },
+        geometry=[Point(*xy[i]) for i in xy],
+        crs=CRS,
+    )
+    rows = [
+        (0, 1, "ped", 10),
+        (1, 2, "ped", 10),
+        (0, 3, "inter_layer", 0.5),
+        (2, 4, "inter_layer", 0.5),
+        (3, 4, "bus", 7),
+    ]
+    edges = gpd.GeoDataFrame(
+        {
+            "u": [r[0] for r in rows],
+            "v": [r[1] for r in rows],
+            "layer": [r[2] for r in rows],
+            "time_wt": [r[3] for r in rows],
+        },
+        geometry=[LineString([xy[r[0]], xy[r[1]]]) for r in rows],
+        crs=CRS,
+    )
+    return nodes, edges
+
+
+def test_travel_times_take_the_fastest_mode_and_snap_points():
+    from gtfs_access import travel_times
+
+    nodes, edges = _multiplex_line()
+    times = travel_times(nodes, edges, [0]).set_index("m_nodeID")["time"]
+    assert times[2] == pytest.approx(8)  # 0.5 + 7 + 0.5 by bus, not 20 on foot
+    assert times[1] == pytest.approx(10)
+    # a point snaps to the nearest walking node, never to a stop
+    from_point = travel_times(nodes, edges, Point(190, 5)).set_index("m_nodeID")["time"]
+    assert from_point[2] == 0 and from_point[0] == pytest.approx(8)
+    assert travel_times(nodes, edges, [0], cutoff=9).set_index("m_nodeID")[
+        "time"
+    ].isna().tolist() == [False, True, False, False, False]
+
+
+def test_isochrone_grid_covers_the_walking_nodes():
+    from gtfs_access import isochrone_grid
+
+    nodes, edges = _multiplex_line()
+    grid = isochrone_grid(nodes, edges, [0], side_length=50, shape="square")
+    assert grid["time"].notna().all()
+    assert grid["time"].min() == 0 and grid["time"].max() == pytest.approx(10)
+    with pytest.raises(ValueError):
+        isochrone_grid(nodes, edges, [0], shape="circle")

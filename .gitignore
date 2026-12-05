@@ -35,10 +35,3 @@ docs/data/
 Thumbs.db
 .vscode/
 .idea/
-
-# local run configuration and scratch outputs
-server.properties
-picture*.jpg
-picture*.png
-docs/notebooks/
-obsolete.py

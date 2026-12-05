@@ -141,8 +141,9 @@ def assign_values_to_grid_cells(
         other_gdf[[value_column, "geometry"]],
         grid[["geometry"]],
         how="inner",
-        predicate="within",
+        predicate="intersects",  # "within" would drop points on cell edges
     )
+    joined = joined[~joined.index.duplicated(keep="first")]  # a point on a shared edge counts once
     means = joined.groupby("index_right")[value_column].mean()
     grid[value_column] = grid.index.map(means).astype(float)
     if fill_empty:

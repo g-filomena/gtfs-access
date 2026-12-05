@@ -1,4 +1,4 @@
-"""Smoothed map of the LCR PTAL surface in the style of picture.jpg (dark background, blue -> red)."""
+"""Smoothed maps of the LCR PTAL surface (dark background, blue -> red), in gtfs-outputs/ptal/maps."""
 import sys
 from pathlib import Path
 
@@ -51,7 +51,7 @@ def draw(white: bool, colormap=cmap, suffix=None, nodata_black=True):
     cb = fig.colorbar(cs, ax=ax, shrink=0.5, pad=0.04, ticks=bins[:-1])
     cb.set_label("PTAL index", color=text)
     cb.ax.yaxis.set_tick_params(color=text, labelcolor=text)
-    out = Path(__file__).resolve().parent.parent / (suffix or ("picture_lcr_ptal_white.png" if white else "picture_lcr_ptal.png"))
+    out = ROOT / "ptal" / "maps" / (suffix or ("picture_lcr_ptal_white.png" if white else "picture_lcr_ptal.png"))
     out.unlink(missing_ok=True)  # OneDrive can lock an existing file
     fig.savefig(out, dpi=200, facecolor=page, bbox_inches="tight")
 

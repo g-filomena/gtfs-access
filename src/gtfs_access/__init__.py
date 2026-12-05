@@ -22,6 +22,7 @@ from .gtfs import (
     stop_frequencies,
     window_hours,
 )
+from .isochrones import isochrone_grid, travel_times
 from .metrics import (
     centrality_summary_by_layer,
     connectivity_summary,
@@ -65,6 +66,7 @@ __all__ = [
     "filter_trips_by_services",
     "gdfs_to_multigraph",
     "gtfs_time_to_minutes",
+    "isochrone_grid",
     "load_feeds",
     "mode_resilience",
     "multiplex_centrality",
@@ -81,5 +83,6 @@ __all__ = [
     "services_on_date",
     "split_routes_at_stops",
     "stop_frequencies",
+    "travel_times",
     "window_hours",
 ]

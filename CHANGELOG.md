@@ -54,11 +54,20 @@ The API was renamed for consistency. The old names are gone, with no aliases.
   - `build_weighted_graph` → `multiplex_to_graph`.
 - The route-type labels come from `modes.ROUTE_TYPE_MODES`.
 
+### Isochrones
+
+- New: `travel_times` and `isochrone_grid` (hex or square cells), on the multiplex network.
+  They replace the notebooks' `paths_sources_target` with SciPy's Dijkstra.
+
+### Grids
+
+- Fixed: `assign_values_to_grid_cells` dropped points lying on a cell edge.
+
 ### Supply
 
 - `TransitSupply.route_stops` and `TransitSupply.rides` are GeoDataFrames.
 
-### Grids
+### Grid aliases
 
 - Removed: `create_grid_squares` and `assign_values_to_grid_cells_fromGDF`.
 
