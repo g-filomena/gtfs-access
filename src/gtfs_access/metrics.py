@@ -20,7 +20,7 @@ def _safe_float(value, default: float = 1.0) -> float:
     return value
 
 
-def build_weighted_graph(
+def multiplex_to_graph(
     nodes_gdf: gpd.GeoDataFrame,
     edges_gdf: gpd.GeoDataFrame,
     *,
@@ -45,7 +45,10 @@ def build_weighted_graph(
         attrs = {
             col: row[col]
             for col in nodes_gdf.columns
-            if col != node_id and col != "geometry" and not isinstance(row[col], list) and pd.notna(row[col])
+            if col != node_id
+            and col != "geometry"
+            and not isinstance(row[col], list)
+            and pd.notna(row[col])
         }
         if "geometry" in nodes_gdf.columns:
             geom = row.geometry
@@ -56,11 +59,14 @@ def build_weighted_graph(
     for _, row in edges_gdf.iterrows():
         u = row["u"]
         v = row["v"]
-        edge_weight = _safe_float(row.get(weight, row.geometry.length if "geometry" in edges_gdf.columns else 1.0))
+        edge_weight = _safe_float(
+            row.get(weight, row.geometry.length if "geometry" in edges_gdf.columns else 1.0)
+        )
         attrs = {
             col: row[col]
             for col in edges_gdf.columns
-            if col not in {"u", "v", "geometry"} and (isinstance(row[col], list) or pd.notna(row[col]))
+            if col not in {"u", "v", "geometry"}
+            and (isinstance(row[col], list) or pd.notna(row[col]))
         }
         attrs[weight] = edge_weight
         if graph.has_edge(u, v):
@@ -89,7 +95,7 @@ def multiplex_centrality(
     betweenness and closeness. For large networks, set ``approximate_k`` to approximate
     betweenness on a sample of nodes.
     """
-    graph = build_weighted_graph(nodes_gdf, edges_gdf, node_id=node_id, weight=weight)
+    graph = multiplex_to_graph(nodes_gdf, edges_gdf, node_id=node_id, weight=weight)
     out = nodes_gdf.copy()
 
     out["degree"] = out[node_id].map(dict(graph.degree())).fillna(0).astype(float)
@@ -123,12 +129,16 @@ def centrality_summary_by_layer(
         metric_columns = [
             column
             for column in centrality_nodes_gdf.columns
-            if column == "degree" or column.endswith("_centrality") or column.startswith(("betweenness_", "closeness_"))
+            if column == "degree"
+            or column.endswith("_centrality")
+            or column.startswith(("betweenness_", "closeness_"))
         ]
     if not metric_columns:
         return pd.DataFrame(columns=[layer_column, "n_nodes"])
 
-    summary = centrality_nodes_gdf.groupby(layer_column)[list(metric_columns)].agg(["mean", "median", "max"])
+    summary = centrality_nodes_gdf.groupby(layer_column)[list(metric_columns)].agg(
+        ["mean", "median", "max"]
+    )
     summary.columns = ["_".join(col).strip("_") for col in summary.columns.to_flat_index()]
     summary.insert(0, "n_nodes", centrality_nodes_gdf.groupby(layer_column).size())
     return summary.reset_index()
@@ -213,7 +223,7 @@ def resilience_by_edge_group(
         raise KeyError(f"{group_column!r} not found in edges_gdf")
 
     ignore = set(ignore_groups or [])
-    baseline_graph = build_weighted_graph(nodes_gdf, edges_gdf, node_id=node_id, weight=weight)
+    baseline_graph = multiplex_to_graph(nodes_gdf, edges_gdf, node_id=node_id, weight=weight)
     baseline = connectivity_summary(
         baseline_graph,
         weight=weight,
@@ -226,7 +236,7 @@ def resilience_by_edge_group(
     for value in sorted(groups, key=lambda item: str(item)):
         mask = edges_gdf[group_column].eq(value)
         reduced_edges = edges_gdf.loc[~mask].copy()
-        graph = build_weighted_graph(nodes_gdf, reduced_edges, node_id=node_id, weight=weight)
+        graph = multiplex_to_graph(nodes_gdf, reduced_edges, node_id=node_id, weight=weight)
         summary = connectivity_summary(
             graph,
             weight=weight,
@@ -240,14 +250,22 @@ def resilience_by_edge_group(
             **{f"baseline_{key}": val for key, val in baseline.items()},
             **summary,
         }
-        row["delta_largest_component_ratio"] = summary["largest_component_ratio"] - baseline["largest_component_ratio"]
+        row["delta_largest_component_ratio"] = (
+            summary["largest_component_ratio"] - baseline["largest_component_ratio"]
+        )
         base_cost = baseline["mean_shortest_path_cost"]
         current_cost = summary["mean_shortest_path_cost"]
-        row["delta_mean_shortest_path_cost"] = current_cost - base_cost if pd.notna(base_cost) and pd.notna(current_cost) else np.nan
-        row["pct_change_mean_shortest_path_cost"] = (
-            row["delta_mean_shortest_path_cost"] / base_cost if pd.notna(base_cost) and base_cost != 0 else np.nan
+        row["delta_mean_shortest_path_cost"] = (
+            current_cost - base_cost if pd.notna(base_cost) and pd.notna(current_cost) else np.nan
         )
-        row["delta_reachable_pairs_fraction"] = summary["reachable_pairs_fraction"] - baseline["reachable_pairs_fraction"]
+        row["pct_change_mean_shortest_path_cost"] = (
+            row["delta_mean_shortest_path_cost"] / base_cost
+            if pd.notna(base_cost) and base_cost != 0
+            else np.nan
+        )
+        row["delta_reachable_pairs_fraction"] = (
+            summary["reachable_pairs_fraction"] - baseline["reachable_pairs_fraction"]
+        )
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -277,7 +295,7 @@ def mode_resilience(
 
 
 __all__ = [
-    "build_weighted_graph",
+    "multiplex_to_graph",
     "centrality_summary_by_layer",
     "connectivity_summary",
     "mode_resilience",

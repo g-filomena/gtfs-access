@@ -18,7 +18,10 @@ def plot_multiplex_network(
     standard_theme: bool = False,
 ):
     """Plot a multiplex network in 3D and return the Matplotlib figure."""
-    style = {layer: {"node_size": nodes_sizes[i], "edge_width": edges_widths[i], "color": colors[i]} for i, layer in enumerate(layers)}
+    style = {
+        layer: {"node_size": nodes_sizes[i], "edge_width": edges_widths[i], "color": colors[i]}
+        for i, layer in enumerate(layers)
+    }
 
     west, south, east, north = multiplex_edges.total_bounds
     bottom = multiplex_nodes["z"].min() * stretch
@@ -39,7 +42,12 @@ def plot_multiplex_network(
         layer_style = style.get(layer, {"edge_width": 0.1, "color": "gray"})
         lines = []
         for geom in group.geometry:
-            lines.append([(coord[0], coord[1], coord[2] * stretch if len(coord) > 2 else 0) for coord in geom.coords])
+            lines.append(
+                [
+                    (coord[0], coord[1], coord[2] * stretch if len(coord) > 2 else 0)
+                    for coord in geom.coords
+                ]
+            )
         ax.add_collection3d(
             Line3DCollection(
                 lines,

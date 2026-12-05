@@ -19,20 +19,12 @@ from pathlib import Path
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import shapely
 
-from .gtfs import busiest_service_date, read_feed, services_on_date
-from .ptal import route_type_to_mode
+from .gtfs import busiest_service_date, gtfs_time_to_minutes, read_feed, services_on_date
+from .modes import route_type_to_mode
 
 DEFAULT_MODE_RANKING: tuple[str, ...] = ("metro", "rail", "tram", "bus")
-
-
-def gtfs_times_to_minutes(times: pd.Series) -> pd.Series:
-    """Vectorised 'HH:MM:SS' (hours may exceed 24) to minutes after midnight; NaN if invalid."""
-    parts = times.astype(str).str.strip().str.split(":", expand=True)
-    if parts.shape[1] != 3:
-        return pd.Series(np.nan, index=times.index)
-    parts = parts.apply(pd.to_numeric, errors="coerce")
-    return parts[0] * 60 + parts[1] + parts[2] / 60
 
 
 @dataclass
@@ -46,14 +38,15 @@ class TransitSupply:
         ranked mode serving the stop), ``dep_per_hour``, ``geometry``.
     route_stops:
         One row per route-stop node: ``rs`` (node id), ``route_id``, ``direction_id``,
-        ``stop_id``, ``mode``, ``departures``, ``headway`` (minutes).
+        ``stop_id``, ``mode``, ``departures``, ``headway`` (minutes), at the stop's point.
     rides:
-        Directed ride edges ``from_rs``, ``to_rs``, ``time`` (minutes, median over trips).
+        Directed ride edges ``from_rs``, ``to_rs``, ``time`` (minutes, median over trips), as
+        straight lines between the two stops.
     """
 
     stops: gpd.GeoDataFrame
-    route_stops: pd.DataFrame
-    rides: pd.DataFrame
+    route_stops: gpd.GeoDataFrame
+    rides: gpd.GeoDataFrame
     date: dt.date
     window: tuple[str, str]
 
@@ -114,10 +107,10 @@ def build_route_stop_graph(
 
     columns = ["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence"]
     stop_times = feed["stop_times"][columns].merge(trips, on="trip_id")
-    stop_times["arr"] = gtfs_times_to_minutes(stop_times["arrival_time"])
-    stop_times["dep"] = gtfs_times_to_minutes(stop_times["departure_time"])
+    stop_times["arr"] = gtfs_time_to_minutes(stop_times["arrival_time"])
+    stop_times["dep"] = gtfs_time_to_minutes(stop_times["departure_time"])
     stop_times["stop_sequence"] = pd.to_numeric(stop_times["stop_sequence"])
-    start, end = (gtfs_times_to_minutes(pd.Series([t])).iloc[0] for t in window)
+    start, end = (gtfs_time_to_minutes(t) for t in window)
 
     # ride segments between consecutive stops, departing within the window
     stop_times = stop_times.sort_values(["trip_id", "stop_sequence"])
@@ -132,7 +125,9 @@ def build_route_stop_graph(
     rs_index = route_stops.set_index(key)["rs"]
 
     segments = in_window.dropna(subset=["next_stop"])
-    segments = segments.assign(time=(segments["next_arr"] - segments["dep"]).clip(lower=min_ride_time))
+    segments = segments.assign(
+        time=(segments["next_arr"] - segments["dep"]).clip(lower=min_ride_time)
+    )
     segments = segments.groupby([*key, "next_stop"])["time"].median().reset_index()
     segments["from_rs"] = rs_index.reindex(pd.MultiIndex.from_frame(segments[key])).values
     to_key = segments[["route_id", "direction_id", "next_stop"]].set_axis(key, axis=1)
@@ -142,11 +137,15 @@ def build_route_stop_graph(
     # physical stops served in the window, with their highest ranked mode and frequency
     rank = {mode: i for i, mode in enumerate(mode_ranking)}
     served = route_stops.assign(rank=route_stops["mode"].map(rank).fillna(len(rank)))
-    per_stop = served.sort_values("rank").groupby("stop_id").agg(
-        mode=("mode", "first"), departures=("departures", "sum")
+    per_stop = (
+        served.sort_values("rank")
+        .groupby("stop_id")
+        .agg(mode=("mode", "first"), departures=("departures", "sum"))
     )
     per_stop["dep_per_hour"] = per_stop["departures"] / ((end - start) / 60)
-    stops = feed["stops"].merge(per_stop[["mode", "dep_per_hour"]], left_on="stop_id", right_index=True)
+    stops = feed["stops"].merge(
+        per_stop[["mode", "dep_per_hour"]], left_on="stop_id", right_index=True
+    )
     stops = gpd.GeoDataFrame(
         stops[["stop_id", "stop_name", "mode", "dep_per_hour"]],
         geometry=gpd.points_from_xy(
@@ -154,10 +153,40 @@ def build_route_stop_graph(
         ),
         crs="EPSG:4326",
     ).to_crs(crs)
+
+    points = (
+        gpd.GeoSeries(
+            gpd.points_from_xy(
+                pd.to_numeric(feed["stops"]["stop_lon"]), pd.to_numeric(feed["stops"]["stop_lat"])
+            ),
+            index=feed["stops"]["stop_id"].to_numpy(),
+            crs="EPSG:4326",
+        )
+        .to_crs(crs)
+        .groupby(level=0)
+        .first()
+    )
+    route_stops = gpd.GeoDataFrame(
+        route_stops, geometry=points.reindex(route_stops["stop_id"]).to_numpy(), crs=crs
+    )
+    rs_points = route_stops.set_index("rs").geometry
+    lines = (
+        shapely.linestrings(
+            [
+                [a.coords[0], b.coords[0]]
+                for a, b in zip(
+                    rs_points.loc[rides["from_rs"]], rs_points.loc[rides["to_rs"]], strict=True
+                )
+            ]
+        )
+        if len(rides)
+        else []
+    )
+    rides = gpd.GeoDataFrame(rides.reset_index(drop=True), geometry=list(lines), crs=crs)
     return TransitSupply(
         stops.reset_index(drop=True),
         route_stops,
-        rides.reset_index(drop=True),
+        rides,
         date,
         tuple(window),
     )

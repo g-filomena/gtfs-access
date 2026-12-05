@@ -4,24 +4,47 @@ from pathlib import Path
 from zipfile import ZipFile
 
 import geopandas as gpd
+import pandas as pd
+import pytest
 from shapely.geometry import LineString, Point, box
 
 from gtfs_access import (
+    PTALParams,
     compute_ptal,
-    compute_ptal_decomposition,
     create_square_grid,
+    fill_grid_from_nearest,
+    gtfs_time_to_minutes,
     load_feeds,
+    network_distances,
+    ptal_band,
     read_feed,
+    stop_frequencies,
+    window_hours,
 )
+
+CRS = "EPSG:27700"
 
 
 def _write_gtfs_zip(path: Path) -> None:
     tables = {
         "routes.txt": "route_id,route_short_name,route_long_name,route_type\nR1,10,Test Bus,3\n",
-        "trips.txt": "route_id,service_id,trip_id,shape_id\nR1,S1,T1,SH1\nR1,S1,T2,SH1\n",
+        "trips.txt": (
+            "route_id,service_id,trip_id,shape_id\n"
+            "R1,S1,T1,SH1\nR1,S1,T2,SH1\nR1,S1,T3,SH1\nR1,S1,T4,SH1\nR1,S2,T5,SH1\n"
+        ),
         "stops.txt": "stop_id,stop_name,stop_lat,stop_lon\nA,A Stop,53.4000,-2.9800\nB,B Stop,53.4010,-2.9810\n",
-        "stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\nT1,08:00:00,08:00:00,A,1\nT1,08:10:00,08:10:00,B,2\nT2,08:30:00,08:30:00,A,1\nT2,08:40:00,08:40:00,B,2\n",
-        "calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\nS1,1,1,1,1,1,0,0,20250101,20251231\n",
+        "stop_times.txt": (
+            "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"
+            "T1,08:00:00,08:00:00,A,1\nT1,08:10:00,08:10:00,B,2\n"
+            "T2,08:30:00,08:30:00,A,1\nT2,08:40:00,08:40:00,B,2\n"
+            "T3,09:00:00,09:00:00,A,1\nT3,,09:10:00,B,2\n"  # blank arrival: departure counts
+            "T4,11:00:00,11:00:00,A,1\nT4,11:10:00,11:10:00,B,2\n"
+            "T5,08:00:00,08:00:00,A,1\nT5,08:10:00,08:10:00,B,2\n"
+        ),
+        "calendar.txt": (
+            "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n"
+            "S1,1,1,1,1,1,0,0,20250101,20251231\nS2,0,0,0,0,0,1,0,20250101,20251231\n"
+        ),
         "shapes.txt": "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\nSH1,53.4000,-2.9800,1\nSH1,53.4010,-2.9810,2\n",
     }
     with ZipFile(path, "w") as zf:
@@ -29,60 +52,193 @@ def _write_gtfs_zip(path: Path) -> None:
             zf.writestr(name, text)
 
 
-def test_read_feed_and_load_feeds(tmp_path):
+def test_gtfs_times_and_windows():
+    assert gtfs_time_to_minutes("25:30:00") == pytest.approx(25 * 60 + 30)
+    assert gtfs_time_to_minutes(pd.Series(["08:15:30", "bad"])).iloc[0] == pytest.approx(495.5)
+    assert window_hours(("08:15:00", "09:15:00")) == pytest.approx(1)
+    assert window_hours(("23:00:00", "01:00:00")) == pytest.approx(2)
+    assert window_hours(None) == 24
+    with pytest.raises(ValueError):
+        window_hours(("8 am", "9 am"))
+
+
+def test_read_feed_filters_stop_times_while_reading(tmp_path):
     gtfs_zip = tmp_path / "sample.zip"
     _write_gtfs_zip(gtfs_zip)
-
-    feed = read_feed(gtfs_zip)
-    assert set(["routes", "trips", "stops", "stop_times"]).issubset(feed)
-
-    routes, stops = load_feeds([gtfs_zip], target_crs="EPSG:27700", time_window=("08:00:00", "09:00:00"), weekday="wednesday")
-    assert len(routes) == 1
-    assert stops["freq"].sum() == 4
-    assert routes.crs.to_string() == "EPSG:27700"
+    assert len(read_feed(gtfs_zip)["stop_times"]) == 10
+    window = read_feed(gtfs_zip, time_window=("08:00:00", "10:00:00"))
+    assert set(window["stop_times"]["trip_id"]) == {"T1", "T2", "T3", "T5"}
+    assert len(window["stop_times"]) == 8  # T3's blank arrival at B falls back to its departure
 
 
-def test_grid_and_ptal(tmp_path):
+def test_load_feeds_frequencies_are_per_hour(tmp_path):
     gtfs_zip = tmp_path / "sample.zip"
     _write_gtfs_zip(gtfs_zip)
-    _, stops = load_feeds([gtfs_zip], target_crs="EPSG:27700", time_window=("08:00:00", "09:00:00"), weekday="wednesday")
+    routes, stops = load_feeds(
+        [gtfs_zip], crs=CRS, time_window=("08:00:00", "10:00:00"), weekday="wednesday"
+    )
+    assert routes.crs.to_string() == CRS
+    assert len(routes) == 1 and routes["trips"].iloc[0] == 3  # T1-T3; T4 is late, T5 Saturdays
+    assert routes["freq"].iloc[0] == pytest.approx(1.5)
+    stop_a = stops.set_index("stop_id").loc["A"]
+    assert stop_a["trips"] == 3 and stop_a["freq"] == pytest.approx(1.5)
+    assert set(stops["feed"]) == {"sample"}
 
+
+def test_stop_frequencies_by_direction():
+    stop_times = pd.DataFrame(
+        {
+            "stop_id": ["A", "A", "A"],
+            "route_id": ["R", "R", "R"],
+            "route_type": [3, 3, 3],
+            "direction_id": ["0", "0", "1"],
+            "trip_id": ["t1", "t2", "t3"],
+        }
+    )
+    freq = stop_frequencies(stop_times, hours=0.5).set_index("direction_id")
+    assert freq.loc["0", "freq"] == pytest.approx(4) and freq.loc["1", "trips"] == 1
+
+
+def test_network_distances_cutoff_and_parallel_edges():
     nodes = gpd.GeoDataFrame(
-        {"nodeID": [0, 1], "geometry": [Point(stops.geometry.iloc[0].x, stops.geometry.iloc[0].y), Point(stops.geometry.iloc[1].x, stops.geometry.iloc[1].y)]},
-        geometry="geometry",
-        crs=stops.crs,
+        {"nodeID": [10, 11, 12]}, geometry=[Point(0, 0), Point(100, 0), Point(200, 0)], crs=CRS
     )
     edges = gpd.GeoDataFrame(
-        {"u": [0], "v": [1], "geometry": [LineString(nodes.geometry.tolist())]},
-        geometry="geometry",
-        crs=stops.crs,
+        {"u": [10, 10, 11], "v": [11, 11, 12]},
+        geometry=[
+            LineString([(0, 0), (0, 50), (100, 0)]),  # longer parallel edge
+            LineString([(0, 0), (100, 0)]),
+            LineString([(100, 0), (200, 0)]),
+        ],
+        crs=CRS,
     )
-    study_area = box(*nodes.total_bounds).buffer(500)
-    grid = create_square_grid(nodes, side_length=500, study_area=study_area)
-    scored = compute_ptal(nodes, edges, grid, stops)
-    assert "ix" in scored.columns
-    assert scored["ix"].notna().any()
+    reach = network_distances(nodes, edges, [10], cutoff=150).set_index("target")["distance"]
+    assert reach.to_dict() == {10: 0.0, 11: pytest.approx(100)}
+    reach = network_distances(nodes, edges, [10, 12], cutoff=1000, targets=[11])
+    assert sorted(reach["distance"]) == [pytest.approx(100), pytest.approx(100)]
 
 
-def test_ptal_mode_decomposition(tmp_path):
-    gtfs_zip = tmp_path / "sample.zip"
-    _write_gtfs_zip(gtfs_zip)
-    _, stops = load_feeds([gtfs_zip], target_crs="EPSG:27700", time_window=("08:00:00", "09:00:00"), weekday="wednesday")
-
+# PTAL: a straight street with the point at x = 0; 240 m are 3 minutes at 4.8 km/h.
+def _street(*xs):
+    xs = sorted({0, *xs})
     nodes = gpd.GeoDataFrame(
-        {"nodeID": [0, 1], "geometry": [Point(stops.geometry.iloc[0].x, stops.geometry.iloc[0].y), Point(stops.geometry.iloc[1].x, stops.geometry.iloc[1].y)]},
-        geometry="geometry",
-        crs=stops.crs,
+        {"nodeID": range(len(xs))}, geometry=[Point(x, 0) for x in xs], crs=CRS
     )
     edges = gpd.GeoDataFrame(
-        {"u": [0], "v": [1], "geometry": [LineString(nodes.geometry.tolist())]},
-        geometry="geometry",
-        crs=stops.crs,
+        {"u": range(len(xs) - 1), "v": range(1, len(xs))},
+        geometry=[LineString([(a, 0), (b, 0)]) for a, b in zip(xs[:-1], xs[1:], strict=True)],
+        crs=CRS,
     )
-    grid = create_square_grid(nodes, side_length=500, study_area=box(*nodes.total_bounds).buffer(500))
-    scored = compute_ptal_decomposition(nodes, edges, grid, stops, include_diagnostics=True)
-    assert {"ix", "ix_bus", "share_bus", "dominant_mode"}.issubset(scored.columns)
-    assert scored["ix_bus"].sum() > 0
+    return nodes, edges
+
+
+def _stops(rows):
+    """rows: (stop_id, x, route_id, route_type, freq[, direction_id])"""
+    records = [
+        {
+            "stop_id": r[0],
+            "route_id": r[2],
+            "route_type": r[3],
+            "freq": r[4],
+            "direction_id": r[5] if len(r) > 5 else "0",
+            "geometry": Point(r[1], 0),
+        }
+        for r in rows
+    ]
+    return gpd.GeoDataFrame(records, geometry="geometry", crs=CRS)
+
+
+POINT = gpd.GeoDataFrame({"name": ["here"]}, geometry=[Point(0, 0)], crs=CRS)
+
+
+def test_ptal_single_bus_route_follows_tfl_arithmetic():
+    nodes, edges = _street(240)
+    out = compute_ptal(nodes, edges, POINT, _stops([("A", 240, "R1", 3, 6)]), diagnostics=True)
+    # walk 3, SWT 5, AWT 5 + 2 = 7, TAT 10, EDF 30 / 10 = 3
+    assert out["ai"].iloc[0] == pytest.approx(3)
+    assert out["ai_bus"].iloc[0] == pytest.approx(3)
+    assert out["ptal"].iloc[0] == "1b"
+    assert out["walk_bus"].iloc[0] == pytest.approx(3) and out["n_routes_bus"].iloc[0] == 1
+    assert out["dominant_mode"].iloc[0] == "bus" and out["share_bus"].iloc[0] == pytest.approx(1)
+    assert out["name"].iloc[0] == "here"
+
+
+def test_ptal_counts_each_route_once_at_its_nearest_stop_and_busiest_direction():
+    nodes, edges = _street(240, 480)
+    stops = _stops(
+        [
+            ("A", 240, "R1", 3, 6, "0"),
+            ("A2", 240, "R1", 3, 12, "1"),  # the other direction, more frequent
+            ("B", 480, "R1", 3, 30, "0"),  # farther stop of the same route and direction
+        ]
+    )
+    # direction 1 is the busiest (12/h): its nearest stop is 3 minutes away; B, a farther stop
+    # of direction 0, does not count however frequent
+    out = compute_ptal(nodes, edges, POINT, stops)
+    assert out["ai"].iloc[0] == pytest.approx(30 / (3 + 0.5 * 60 / 12 + 2))  # EDF 4
+
+
+def test_ptal_sums_modes_and_halves_secondary_routes():
+    nodes, edges = _street(240, 480)
+    stops = _stops(
+        [
+            ("A", 240, "R1", 3, 6),
+            ("A", 240, "R2", 3, 6),
+            ("M", 480, "U1", 1, 12),
+        ]
+    )
+    out = compute_ptal(nodes, edges, POINT, stops)
+    metro = 30 / (6 + 2.5 + 0.75)
+    assert out["ai_bus"].iloc[0] == pytest.approx(3 + 0.5 * 3)
+    assert out["ai_metro"].iloc[0] == pytest.approx(metro)
+    assert out["ai"].iloc[0] == pytest.approx(4.5 + metro)
+    assert out["dominant_mode"].iloc[0] == "bus"
+
+
+def test_ptal_walk_limits_by_mode():
+    nodes, edges = _street(700, 900)
+    stops = _stops([("A", 700, "R1", 3, 60), ("M", 900, "U1", 1, 12)])
+    out = compute_ptal(nodes, edges, POINT, stops)
+    assert out["ai_bus"].iloc[0] == 0  # 700 m > 640 m
+    assert out["ai_metro"].iloc[0] > 0  # 900 m < 960 m
+    # other parameters: longer bus walks
+    params = PTALParams(max_walk={"bus": 800, "tram": 640, "metro": 960, "rail": 960})
+    assert compute_ptal(nodes, edges, POINT, stops, params)["ai_bus"].iloc[0] > 0
+
+
+def test_ptal_without_service_is_zero_and_grid_cells_use_centroids():
+    nodes, edges = _street(240)
+    grid = create_square_grid(nodes, side_length=100, study_area=box(-50, -50, 2000, 50))
+    stops = _stops([("A", 240, "R1", 3, 6)])
+    out = compute_ptal(nodes, edges, grid, stops)
+    assert len(out) == len(grid)
+    assert (out["ai"] >= 0).all() and out["ai"].eq(0).any()
+    assert set(out.loc[out["ai"].eq(0), "ptal"]) == {"0"}
+    assert out["dominant_mode"].isna().any()
+
+
+def test_ptal_ignores_modes_tfl_leaves_out_and_excluded_routes():
+    nodes, edges = _street(240)
+    stops = _stops([("F", 240, "B1", 4, 6), ("A", 240, "R1", 3, 6)])
+    assert compute_ptal(nodes, edges, POINT, stops)["ai"].iloc[0] == pytest.approx(3)
+    assert compute_ptal(nodes, edges, POINT, stops, exclude_routes=["R1"])["ai"].iloc[0] == 0
+
+
+def test_ptal_bands():
+    assert ptal_band(0) == "0"
+    assert ptal_band(2.5) == "1a" and ptal_band(2.51) == "1b"
+    assert ptal_band(25) == "5" and ptal_band(40.01) == "6b"
+    assert ptal_band(pd.Series([0.0, 12.0])).tolist() == ["0", "3"]
+
+
+def test_fill_grid_from_nearest():
+    grid = create_square_grid(
+        gpd.GeoDataFrame(geometry=[Point(0, 0)], crs=CRS),
+        side_length=10,
+        study_area=box(0, 0, 30, 10),
+    )
+    grid["value"] = [1.0, None, 3.0]
+    assert fill_grid_from_nearest(grid, "value")["value"].notna().all()
 
 
 def test_multiplex_metrics():
@@ -100,7 +256,7 @@ def test_multiplex_metrics():
             "geometry": [Point(0, 0), Point(1, 0), Point(0, 1), Point(1, 1)],
         },
         geometry="geometry",
-        crs="EPSG:27700",
+        crs=CRS,
     )
     edges = gpd.GeoDataFrame(
         {
@@ -117,7 +273,7 @@ def test_multiplex_metrics():
             ],
         },
         geometry="geometry",
-        crs="EPSG:27700",
+        crs=CRS,
     )
     centrality = multiplex_centrality(nodes, edges, approximate_k=2)
     assert "betweenness_time_wt" in centrality.columns

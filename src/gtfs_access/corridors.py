@@ -98,12 +98,16 @@ def route_frequency_on(
         geometry = geometry.buffer(buffer)
     probes = gpd.GeoDataFrame({"_target": targets.index}, geometry=geometry.values, crs=targets.crs)
 
-    keep = [c for c in (freq_column, line_column, direction_column, group_column) if c] + ["geometry"]
+    keep = [c for c in (freq_column, line_column, direction_column, group_column) if c] + [
+        "geometry"
+    ]
     hits = gpd.sjoin(probes, routes_gdf[keep], how="inner", predicate="intersects")
 
     def corridor_frequency(frame: pd.DataFrame) -> pd.Series:
         if direction_column:
-            per_direction = frame.groupby(["_target", line_column, direction_column])[freq_column].sum()
+            per_direction = frame.groupby(["_target", line_column, direction_column])[
+                freq_column
+            ].sum()
             per_line = per_direction.groupby(level=["_target", line_column]).mean()
         else:
             per_line = frame.groupby(["_target", line_column])[freq_column].sum()
