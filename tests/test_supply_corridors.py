@@ -225,6 +225,9 @@ def test_split_routes_at_stops():
     assert segments["time"].tolist() == pytest.approx([3, 3])
     # without stops, one segment per pair of vertices
     assert len(split_routes_at_stops(routes)) == 12
+    # GTFS times are in minutes: a trip of 0 minutes takes half of one
+    instant = split_routes_at_stops(routes.assign(duration=0.0), stops)
+    assert instant["time"].tolist() == pytest.approx([0.5, 0.5])
 
 
 def test_multiplex_waits_once_per_ride():
