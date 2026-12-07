@@ -238,6 +238,25 @@ def _sample_node_ids(nodes: Sequence, sample_size: int | None, random_state: int
     return [nodes[int(pos)] for pos in positions]
 
 
+def _sampled_path_costs(graph: nx.Graph, sampled: list, *, weight: str) -> np.ndarray:
+    """Shortest-path costs between the sampled nodes (each ordered pair once), with SciPy."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import dijkstra
+
+    index = {node: i for i, node in enumerate(graph.nodes)}
+    edges = list(graph.edges(data=weight, default=1.0))
+    rows = np.array([index[u] for u, _, _ in edges], dtype=np.int64)
+    cols = np.array([index[v] for _, v, _ in edges], dtype=np.int64)
+    # Zero-cost edges would vanish from the sparse matrix.
+    weights = np.clip(np.array([float(w) for _, _, w in edges]), 1e-9, None)
+    n = len(index)
+    matrix = coo_matrix((weights, (rows, cols)), shape=(n, n)).tocsr()
+
+    positions = np.array([index[node] for node in sampled], dtype=np.int64)
+    costs = dijkstra(matrix, directed=graph.is_directed(), indices=positions)[:, positions]
+    return costs[~np.eye(len(positions), dtype=bool)]
+
+
 def connectivity_summary(
     graph: nx.Graph,
     *,
@@ -264,18 +283,10 @@ def connectivity_summary(
     largest = max((len(component) for component in components), default=0)
 
     sampled = _sample_node_ids(list(graph.nodes), sample_size, random_state)
-    reachable_pairs = 0
-    total_pairs = 0
-    costs: list[float] = []
-    for source in sampled:
-        lengths = nx.single_source_dijkstra_path_length(graph, source, weight=weight)
-        for target in sampled:
-            if target == source:
-                continue
-            total_pairs += 1
-            if target in lengths:
-                reachable_pairs += 1
-                costs.append(float(lengths[target]))
+    costs = _sampled_path_costs(graph, sampled, weight=weight)
+    total_pairs = costs.size
+    costs = costs[np.isfinite(costs)]
+    reachable_pairs = costs.size
 
     return {
         "n_nodes": int(n_nodes),
@@ -284,7 +295,7 @@ def connectivity_summary(
         "largest_component_size": int(largest),
         "largest_component_ratio": float(largest / n_nodes),
         "reachable_pairs_fraction": float(reachable_pairs / total_pairs) if total_pairs else np.nan,
-        "mean_shortest_path_cost": float(np.mean(costs)) if costs else np.nan,
+        "mean_shortest_path_cost": float(np.mean(costs)) if costs.size else np.nan,
     }
 
 

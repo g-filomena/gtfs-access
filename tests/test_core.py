@@ -311,6 +311,27 @@ def test_igraph_centrality_matches_networkx(approximate_k):
         np.testing.assert_allclose(result[column], expected[column], atol=1e-12)
 
 
+@pytest.mark.parametrize("directed", [False, True])
+def test_connectivity_summary_path_costs(directed):
+    from gtfs_access import connectivity_summary
+
+    graph = nx.gnp_random_graph(30, 0.1, seed=2, directed=directed)
+    rng = np.random.default_rng(1)
+    for u, v in graph.edges:
+        graph[u][v]["time_wt"] = float(rng.integers(1, 9))
+    summary = connectivity_summary(graph, sample_size=None)
+
+    costs = [
+        lengths[t]
+        for s, lengths in nx.all_pairs_dijkstra_path_length(graph, weight="time_wt")
+        for t in lengths
+        if t != s
+    ]
+    n = graph.number_of_nodes()
+    assert summary["reachable_pairs_fraction"] == pytest.approx(len(costs) / (n * (n - 1)))
+    assert summary["mean_shortest_path_cost"] == pytest.approx(np.mean(costs))
+
+
 def test_centrality_backend_is_checked():
     from gtfs_access import multiplex_centrality
 
