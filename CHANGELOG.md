@@ -64,6 +64,8 @@ The API was renamed for consistency. The old names are gone, with no aliases.
 - `multiplex_centrality(backend=...)`: betweenness and closeness with igraph, when it is
   installed (`gtfs-access[igraph]`). It gives NetworkX's values, the same sample included,
   about 30 times faster.
+- `connectivity_summary`, and so `resilience_by_edge_group` and `mode_resilience`, compute
+  the sampled shortest paths with SciPy's Dijkstra, about 5 times faster.
 
 ### Grids
 
