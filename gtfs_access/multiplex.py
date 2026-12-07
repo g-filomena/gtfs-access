@@ -12,7 +12,7 @@ from shapely.geometry import LineString, Point
 
 from .gtfs import split_routes_at_stops
 from .modes import route_type_to_mode
-from .network import nodes_from_edges, reset_index_graph_gdfs
+from .network import reset_index_graph_gdfs
 
 
 def _route_layer_label(route_type) -> str:
@@ -43,20 +43,53 @@ def _add_3d_geometry(
     return nodes, edges
 
 
+def _route_layer(segments: gpd.GeoDataFrame) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
+    """Nodes (the stops of each route, apart from other routes') and edges of a layer."""
+    ends = pd.concat(
+        [
+            pd.DataFrame(
+                {
+                    "route_index": segments["route_index"].to_numpy(),
+                    "seq": segments["seq"].to_numpy() + offset,
+                    "stop_id": segments[stop].to_numpy(),
+                    "geometry": [Point(line.coords[position]) for line in segments.geometry],
+                }
+            )
+            for offset, stop, position in ((0, "from_stop", 0), (1, "to_stop", -1))
+        ],
+        ignore_index=True,
+    ).drop_duplicates(["route_index", "seq"])
+    route_columns = [
+        c for c in ("route_id", "direction_id", "route_type", "freq", "feed") if c in segments
+    ]
+    per_route = segments.drop_duplicates("route_index").set_index("route_index")[route_columns]
+    ends = ends.join(per_route, on="route_index").reset_index(drop=True)
+    ends["nodeID"] = np.arange(len(ends))
+    nodes = gpd.GeoDataFrame(ends, geometry="geometry", crs=segments.crs)
+
+    node_of = nodes.set_index(["route_index", "seq"])["nodeID"]
+    edges = segments.copy()
+    edges["u"] = node_of.reindex(
+        pd.MultiIndex.from_arrays([edges["route_index"], edges["seq"]])
+    ).to_numpy()
+    edges["v"] = node_of.reindex(
+        pd.MultiIndex.from_arrays([edges["route_index"], edges["seq"] + 1])
+    ).to_numpy()
+    return nodes, edges
+
+
 def _prepare_route_layers(
-    routes_gdf: gpd.GeoDataFrame, crs, study_area=None
+    routes_gdf: gpd.GeoDataFrame, crs, study_area=None, stops_gdf=None
 ) -> list[tuple[str, gpd.GeoDataFrame, gpd.GeoDataFrame]]:
-    route_segments = split_routes_at_stops(routes_gdf)
+    routes = routes_gdf.set_crs(crs) if routes_gdf.crs is None else routes_gdf.to_crs(crs)
+    route_segments = split_routes_at_stops(routes, stops_gdf)
     if route_segments.empty:
         return []
 
     layers: list[tuple[str, gpd.GeoDataFrame, gpd.GeoDataFrame]] = []
     for route_type, group in route_segments.groupby("route_type", dropna=False):
         label = _route_layer_label(route_type)
-        edges = group.copy().reset_index(drop=True)
-        nodes, edges = nodes_from_edges(edges)
-        nodes = nodes.set_crs(crs, allow_override=True)
-        edges = edges.set_crs(crs, allow_override=True)
+        nodes, edges = _route_layer(group.reset_index(drop=True))
         nodes, edges = _clip_nodes_and_edges(nodes, edges, study_area)
         if not edges.empty:
             layers.append((label, nodes, edges))
@@ -174,25 +207,25 @@ def _inter_layer_links(
     )
 
 
-def add_waiting_times(multiplex_nodes, multiplex_edges, one_direction=True):
-    """Add expected waiting time and total time to multiplex transport edges.
+def add_waiting_times(multiplex_nodes, multiplex_edges):
+    """Add the expected wait (``waitTime``) and the time with it (``time_wt``) to the edges.
 
-    Frequency is in services per hour, as in the output of :func:`load_feeds`. Expected wait is ``0.5 * 60 / frequency``. If ``one_direction`` is
-    true, node-level incident frequency is halved before calculating edge waits.
+    The expected wait at a stop is half the headway of its route, ``0.5 * 60 / freq``
+    minutes, with ``freq`` in services per hour as in :func:`load_feeds`. The network is
+    undirected, so each link between a stop and the walking network carries half of it:
+    a ride, from boarding to alighting, adds one wait, and so does each change of route.
     """
     edges = multiplex_edges.copy()
-    transport = ~edges["layer"].isin(["ped", "inter_layer"])
-    edges["freq"] = pd.to_numeric(edges.get("freq", np.nan), errors="coerce")
-
-    if one_direction:
-        edges.loc[transport, "freq"] = edges.loc[transport, "freq"] / 2.0
-
-    edges["waitTime"] = 0.0
-    valid = transport & edges["freq"].gt(0)
-    edges.loc[valid, "waitTime"] = 0.5 * 60.0 / edges.loc[valid, "freq"]
     edges["time"] = pd.to_numeric(edges.get("time", edges.geometry.length), errors="coerce").fillna(
         edges.geometry.length
     )
+    edges["waitTime"] = 0.0
+    if "freq" in multiplex_nodes.columns:
+        freq = pd.to_numeric(
+            edges["v"].map(multiplex_nodes.set_index("m_nodeID")["freq"]), errors="coerce"
+        )
+        links = edges["layer"].eq("inter_layer") & freq.gt(0)
+        edges.loc[links, "waitTime"] = 0.5 * (0.5 * 60.0 / freq[links])
     edges["time_wt"] = edges["time"] + edges["waitTime"]
     return edges
 
@@ -208,17 +241,30 @@ def build_multiplex(
     study_area=None,
     walking_speed: float = 4000,
     max_link_distance: float | None = 50.0,
+    stops_gdf: gpd.GeoDataFrame | None = None,
 ) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
     """Build a multiplex network: the walking network (layer 0) and one layer per GTFS mode.
 
-    ``routes_gdf`` is the routes GeoDataFrame of :func:`load_feeds`. Layer ``i`` lies at
-    ``z_values[i]`` (``0, 1, 2, ...`` by default) and is called ``layer_labels[i]`` (the
-    walking layer ``"ped"``, the others by mode). Returns multiplex nodes and edges with ``m_nodeID``, ``layer``, ``length``, ``time`` and
-    ``time_wt`` columns. The function expects projected CRS units for meaningful distances.
+    ``routes_gdf`` and ``stops_gdf`` are the routes and stops of :func:`load_feeds`. Routes
+    are split at their stops (see :func:`split_routes_at_stops`); without ``stops_gdf``, at
+    the vertices of their lines, which are the stops only for routes drawn from stop to stop
+    (``use_shapes=False``). Each route has its own stop nodes, so changing route means
+    walking to the stop and waiting again.
+
+    Layer ``i`` lies at ``z_values[i]`` (``0, 1, 2, ...`` by default) and is called
+    ``layer_labels[i]`` (the walking layer ``"ped"``, the others by mode). The CRS must be
+    projected, in metres.
 
     Each stop is linked to the nearest pedestrian node within ``max_link_distance`` (metres,
     planar); stops farther than that stay unlinked, with a warning. ``None`` links every stop,
     however far. The link length is that distance plus the layer's transfer distance.
+
+    Returns
+    -------
+    nodes, edges:
+        Multiplex nodes with ``m_nodeID`` and ``layer``; edges with ``u``, ``v``,
+        ``layer``, ``length``, ``time`` (minutes walking or riding), ``waitTime`` and
+        ``time_wt`` (``time`` plus the expected waits; see :func:`add_waiting_times`).
     """
     if walking_speed <= 0:
         raise ValueError("walking_speed must be positive")
@@ -235,7 +281,9 @@ def build_multiplex(
     ped_nodes = ped_nodes.copy()
     ped_edges = ped_edges.copy()
 
-    route_layers = _prepare_route_layers(routes_gdf, ped_nodes.crs, study_area=study_area)
+    route_layers = _prepare_route_layers(
+        routes_gdf, ped_nodes.crs, study_area=study_area, stops_gdf=stops_gdf
+    )
     route_layer_labels = [label for label, _, _ in route_layers]
     z_values, labels, transfer = _normalise_layer_inputs(
         route_layer_labels, z_values, layer_labels, transfer_distances
@@ -282,7 +330,7 @@ def build_multiplex(
         pd.concat(all_edges, ignore_index=True), geometry="geometry", crs=ped_nodes.crs
     )
     multiplex_edges["edgeID"] = np.arange(len(multiplex_edges), dtype=int)
-    multiplex_edges = add_waiting_times(multiplex_nodes, multiplex_edges, one_direction=True)
+    multiplex_edges = add_waiting_times(multiplex_nodes, multiplex_edges)
     return multiplex_nodes.reset_index(drop=True), multiplex_edges.reset_index(drop=True)
 
 

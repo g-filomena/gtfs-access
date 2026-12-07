@@ -1,3 +1,5 @@
+[![Documentation Status](https://img.shields.io/readthedocs/gtfs-access/latest?label=docs)](https://gtfs-access.readthedocs.io/en/latest/?badge=latest)
+
 # gtfs-access
 
 Public transport accessibility from GTFS feeds, with GeoDataFrames in and out:
@@ -107,7 +109,7 @@ freq = route_frequency_on(edges, routes, direction_column="direction_id", group_
 ```python
 from gtfs_access import build_multiplex, mode_resilience, multiplex_centrality
 
-m_nodes, m_edges = build_multiplex(nodes, edges, routes, study_area=boundary)
+m_nodes, m_edges = build_multiplex(nodes, edges, routes, stops_gdf=stops, study_area=boundary)
 centrality = multiplex_centrality(m_nodes, m_edges, approximate_k=500)
 removal = mode_resilience(m_nodes, m_edges)
 ```
@@ -121,16 +123,21 @@ times = travel_times(m_nodes, m_edges, duomo_point)  # minutes, with expected wa
 grid = isochrone_grid(m_nodes, m_edges, duomo_point, side_length=100, study_area=boundary)
 ```
 
-`build_multiplex` links each stop on foot to the nearest street node within
-`max_link_distance` (50 m by default). Stops farther away stay unlinked, with a warning.
+`build_multiplex` splits the routes at their stops and links each stop on foot to the nearest
+street node within `max_link_distance` (50 m by default). Stops farther away stay unlinked,
+with a warning. Each route has its own stop nodes, and the expected wait (half the headway) is
+counted once per ride.
 
 These measures describe the structure of the network. For timetable routing, use R5 or
 OpenTripPlanner.
 
-## Examples
+## Documentation
 
-`examples/` has two Liverpool City Region notebooks, one for PTAL by mode and one for
-multiplex centrality and resilience, plus the scripts behind the LCR PTAL map.
+The [documentation](https://gtfs-access.readthedocs.io/en/latest/) has the API reference
+and a User Guide with two notebooks on central Liverpool, one for PTAL and one for multiplex
+networks. To build it locally, `pip install -e ".[docs]"` and `make html` in `docs/`.
+
+`examples/` has the scripts behind the PTAL map of the Liverpool City Region.
 
 ## Licence
 
