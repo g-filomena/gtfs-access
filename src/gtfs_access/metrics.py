@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 from collections.abc import Iterable, Sequence
 
 import geopandas as gpd
@@ -78,6 +79,74 @@ def multiplex_to_graph(
     return graph
 
 
+def _resolve_backend(backend: str) -> str:
+    if backend not in {"auto", "igraph", "networkx"}:
+        raise ValueError("backend must be 'auto', 'igraph' or 'networkx'")
+    if backend == "networkx":
+        return backend
+    try:
+        import igraph  # noqa: F401
+    except ImportError as exc:
+        if backend == "igraph":
+            raise ImportError(
+                "backend='igraph' needs igraph: pip install gtfs-access[igraph]"
+            ) from exc
+        return "networkx"
+    return "igraph"
+
+
+def _igraph_centrality(
+    graph: nx.Graph,
+    *,
+    weight: str,
+    betweenness: bool,
+    closeness: bool,
+    sampled: list | None,
+) -> dict[str, dict]:
+    """Betweenness and closeness with igraph, scaled as NetworkX scales them."""
+    import igraph as ig
+
+    nodes = list(graph.nodes)
+    index = {node: i for i, node in enumerate(nodes)}
+    edges = list(graph.edges(data=weight))
+    ig_graph = ig.Graph(
+        n=len(nodes), edges=[(index[u], index[v]) for u, v, _ in edges], directed=False
+    )
+    weights = [float(w) for _, _, w in edges]
+    n = len(nodes)
+    out: dict[str, dict] = {}
+
+    if betweenness:
+        sources = None if sampled is None else [index[node] for node in sampled]
+        # Undirected igraph counts each pair once; NetworkX counts (s, t) and (t, s).
+        counts = 2 * np.asarray(
+            ig_graph.betweenness(directed=False, weights=weights, sources=sources), dtype=float
+        )
+        if n <= 2:
+            values = np.zeros(n)
+        elif sampled is None:
+            values = counts / ((n - 1) * (n - 2))
+        else:
+            # A sampled source cannot lie on its own paths: NetworkX rescales it on k - 1 sources.
+            k = len(sampled)
+            scale = np.full(n, 1 / (k * (n - 2)))
+            scale[sources] = 1 / ((k - 1) * (n - 2)) if k > 1 else np.nan
+            values = counts * scale
+        out["betweenness"] = dict(zip(nodes, values, strict=True))
+
+    if closeness:
+        values = np.nan_to_num(
+            np.asarray(ig_graph.closeness(weights=weights, normalized=True), dtype=float)
+        )
+        # Wasserman and Faust's correction for disconnected graphs, as in NetworkX.
+        membership = ig_graph.connected_components().membership
+        reachable = np.bincount(membership)[membership]
+        if n > 1:
+            values = values * (reachable - 1) / (n - 1)
+        out["closeness"] = dict(zip(nodes, values, strict=True))
+    return out
+
+
 def multiplex_centrality(
     nodes_gdf: gpd.GeoDataFrame,
     edges_gdf: gpd.GeoDataFrame,
@@ -88,31 +157,47 @@ def multiplex_centrality(
     closeness: bool = True,
     approximate_k: int | None = None,
     random_state: int = 42,
+    backend: str = "auto",
 ) -> gpd.GeoDataFrame:
     """Attach multiplex centrality metrics to nodes.
 
     The returned GeoDataFrame includes degree, degree centrality and, by default, weighted
     betweenness and closeness. For large networks, set ``approximate_k`` to approximate
     betweenness on a sample of nodes.
+
+    ``backend`` computes betweenness and closeness with ``"igraph"`` (``pip install
+    gtfs-access[igraph]``), much faster on large networks, or ``"networkx"``; ``"auto"`` uses
+    igraph when it is installed. Both give the same values, the same sample included.
     """
+    backend = _resolve_backend(backend)
     graph = multiplex_to_graph(nodes_gdf, edges_gdf, node_id=node_id, weight=weight)
     out = nodes_gdf.copy()
 
     out["degree"] = out[node_id].map(dict(graph.degree())).fillna(0).astype(float)
     out["degree_centrality"] = out[node_id].map(nx.degree_centrality(graph)).fillna(0.0)
 
-    if betweenness:
-        kwargs = {"weight": weight, "normalized": True}
-        if approximate_k is not None:
-            kwargs["k"] = min(int(approximate_k), graph.number_of_nodes())
-            kwargs["seed"] = random_state
-        values = nx.betweenness_centrality(graph, **kwargs)
-        out[f"betweenness_{weight}"] = out[node_id].map(values).fillna(0.0)
+    sampled = None
+    if betweenness and approximate_k is not None and int(approximate_k) < graph.number_of_nodes():
+        # The sample NetworkX draws for this seed, so the backends agree.
+        sampled = random.Random(random_state).sample(list(graph.nodes), int(approximate_k))
 
-    if closeness:
-        values = nx.closeness_centrality(graph, distance=weight)
-        out[f"closeness_{weight}"] = out[node_id].map(values).fillna(0.0)
+    if backend == "igraph":
+        values = _igraph_centrality(
+            graph, weight=weight, betweenness=betweenness, closeness=closeness, sampled=sampled
+        )
+    else:
+        values = {}
+        if betweenness:
+            kwargs = {"weight": weight, "normalized": True}
+            if sampled is not None:
+                kwargs["k"] = len(sampled)
+                kwargs["seed"] = random_state
+            values["betweenness"] = nx.betweenness_centrality(graph, **kwargs)
+        if closeness:
+            values["closeness"] = nx.closeness_centrality(graph, distance=weight)
 
+    for metric, by_node in values.items():
+        out[f"{metric}_{weight}"] = out[node_id].map(by_node).fillna(0.0)
     return out
 
 
