@@ -67,7 +67,7 @@ nbsphinx_widgets_path = ""
 
 html_theme = "pydata_sphinx_theme"
 html_theme_options = {
-    "github_url": "https://github.com/g-filomena/gtfs_access",
+    "github_url": "https://github.com/g-filomena/gtfs-access",
     "navigation_depth": 4,
     "show_prev_next": True,
     "show_toc_level": 2,
