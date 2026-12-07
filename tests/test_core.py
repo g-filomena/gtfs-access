@@ -27,7 +27,7 @@ from gtfs_access import (
 CRS = "EPSG:27700"
 
 
-def _write_gtfs_zip(path: Path) -> None:
+def _write_gtfs_zip(path: Path, shapes: str | None = None) -> None:
     tables = {
         "routes.txt": "route_id,route_short_name,route_long_name,route_type\nR1,10,Test Bus,3\n",
         "trips.txt": (
@@ -47,7 +47,11 @@ def _write_gtfs_zip(path: Path) -> None:
             "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n"
             "S1,1,1,1,1,1,0,0,20250101,20251231\nS2,0,0,0,0,0,1,0,20250101,20251231\n"
         ),
-        "shapes.txt": "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\nSH1,53.4000,-2.9800,1\nSH1,53.4010,-2.9810,2\n",
+        "shapes.txt": shapes
+        or (
+            "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n"
+            "SH1,53.4000,-2.9800,1\nSH1,53.4010,-2.9810,2\n"
+        ),
     }
     with ZipFile(path, "w") as zf:
         for name, text in tables.items():
@@ -85,6 +89,24 @@ def test_load_feeds_frequencies_are_per_hour(tmp_path):
     stop_a = stops.set_index("stop_id").loc["A"]
     assert stop_a["trips"] == 3 and stop_a["freq"] == pytest.approx(1.5)
     assert set(stops["feed"]) == {"sample"}
+
+
+def test_broken_shapes_fall_back_to_the_stops(tmp_path):
+    gtfs_zip = tmp_path / "broken.zip"
+    # a shape near (0, -4), far from the stops in Liverpool
+    _write_gtfs_zip(
+        gtfs_zip,
+        shapes=(
+            "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n"
+            "SH1,0.0004,-4.356,1\nSH1,0.0005,-4.357,2\n"
+        ),
+    )
+    with pytest.warns(UserWarning, match="1 shapes lie away"):
+        routes, _ = load_feeds(
+            [gtfs_zip], crs=CRS, time_window=("08:00:00", "10:00:00"), weekday="wednesday"
+        )
+    assert routes["trips"].iloc[0] == 3
+    assert routes["length"].iloc[0] == pytest.approx(130, abs=10)  # A to B, about 130 m
 
 
 def test_stop_frequencies_by_direction():
@@ -404,3 +426,38 @@ def test_isochrone_grid_covers_the_walking_nodes():
     assert grid["time"].min() == 0 and grid["time"].max() == pytest.approx(10)
     with pytest.raises(ValueError):
         isochrone_grid(nodes, edges, [0], shape="circle")
+
+
+def test_trips_cut_by_the_window_join_their_whole_pattern(tmp_path):
+    gtfs_zip = tmp_path / "cut.zip"
+    tables = {
+        "routes.txt": "route_id,route_short_name,route_long_name,route_type\nR1,10,Test Bus,3\n",
+        "trips.txt": "route_id,service_id,trip_id,direction_id\nR1,S1,T1,0\nR1,S1,T2,0\n",
+        "stops.txt": (
+            "stop_id,stop_name,stop_lat,stop_lon\n"
+            "A,A,53.4000,-2.9800\nB,B,53.4010,-2.9810\nC,C,53.4020,-2.9820\n"
+        ),
+        "stop_times.txt": (
+            "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"
+            "T1,08:00:00,08:00:00,A,1\nT1,08:10:00,08:10:00,B,2\nT1,08:20:00,08:20:00,C,3\n"
+            # starts before the window: only B and C are in it
+            "T2,07:50:00,07:50:00,A,1\nT2,08:05:00,08:05:00,B,2\nT2,08:15:00,08:15:00,C,3\n"
+        ),
+        "calendar.txt": (
+            "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n"
+            "S1,1,1,1,1,1,0,0,20250101,20251231\n"
+        ),
+    }
+    with ZipFile(gtfs_zip, "w") as zf:
+        for name, text in tables.items():
+            zf.writestr(name, text)
+    routes, _ = load_feeds(
+        [gtfs_zip],
+        crs=CRS,
+        time_window=("08:00:00", "10:00:00"),
+        weekday="wednesday",
+        use_shapes=False,
+    )
+    assert len(routes) == 1  # one variant, A-B-C, not a second one B-C
+    assert routes["trips"].iloc[0] == 2
+    assert routes["duration"].iloc[0] == pytest.approx(20)  # T1's, the whole pattern
