@@ -7,12 +7,12 @@ London. TfL publishes one point every 100 m, about 160,000 points.
 
 | File | Source |
 | --- | --- |
-| `2015  PTALs Grid Values 280515.xlsx` | London Datastore, *Public Transport Accessibility Levels* (TfL, 2015): AI and PTAL of each 100 m grid point |
-| `bods_london.zip` | Bus Open Data Service, GTFS timetables for the London region. It covers London buses, the Underground, the DLR and Tramlink. |
-| `london_walk.gpkg`, `london_stations.gpkg` | OpenStreetMap, through OSMnx (`london_osm.py`) |
+| `tfl_ptal_2015_grid.zip` | London Datastore, *Public Transport Accessibility Levels* (TfL, 2015, OGL v2): AI and PTAL of each 100 m grid point; `fetch("tfl_ptal_2015")` |
+| `bods_london.zip` | Bus Open Data Service (DfT, OGL v3), GTFS timetables for the London region. It covers London buses, the Underground, the DLR and Tramlink; `fetch("bods_london")` |
+| `london_walk.gpkg`, `london_stations.gpkg` | OpenStreetMap (ODbL), through `walk_network` and `osm_stations` (`london_osm.py`) |
 
-The BODS feed has no National Rail, Overground or Elizabeth line services, and TfL's
-open GTFS needs an API key.
+The BODS feed has no National Rail, Overground or Elizabeth line services; they are in the
+National Rail timetable, which `cif_to_gtfs` converts to GTFS.
 
 To compare like with like, the main comparison leaves out the grid points that might have
 access to services the feed does not carry:
@@ -25,6 +25,12 @@ TfL leaves out coaches, river buses and the cable car, so the comparison does to
 counts as Underground, as in TfL's method.
 
 ## Run
+
+The notebook `docs/notebooks/london_validation.ipynb` runs the whole comparison, downloading
+what it needs into `data/london/`; with the National Rail timetable (CIF, from the Rail Data
+Marketplace) in `data/london/national_rail_cif.zip` it also counts National Rail, the
+Overground and the Elizabeth line, and compares every point. The scripts do the same in
+steps:
 
 ```bash
 python validation/london_osm.py DATA            # walk network and stations (OSMnx)
