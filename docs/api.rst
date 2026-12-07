@@ -1,0 +1,116 @@
+.. _api_ref:
+
+API reference
+=============
+
+The public API of ``gtfs_access``. GTFS reading, PTAL, service supply, corridors and
+multiplex networks are gtfs-access's own; file reading and CRS handling are left to
+GeoPandas, graph algorithms to SciPy, NetworkX and, optionally, igraph.
+
+.. currentmodule:: gtfs_access
+
+GTFS feeds
+----------
+
+Read feeds, choose the services of a day and the trips of a time window, and turn them into
+routes and stops with their frequency. ``PTAL_AM_PEAK`` is TfL's AM peak window,
+08:15–09:15.
+
+.. autosummary::
+   :toctree: api/
+
+   load_feeds
+   read_feed
+   feed_to_gdfs
+   services_for_weekday
+   services_on_date
+   busiest_service_date
+   filter_trips_by_services
+   filter_stop_times_by_window
+   drop_one_stop_trips
+   stop_frequencies
+   split_routes_at_stops
+   gtfs_time_to_minutes
+   window_hours
+
+Modes
+-----
+
+GTFS route types, basic and extended, and their modes (``ROUTE_TYPE_MODES``).
+
+.. autosummary::
+   :toctree: api/
+
+   basic_route_type
+   route_type_to_mode
+
+PTAL
+----
+
+TfL's Public Transport Accessibility Levels. ``PTAL_BANDS`` holds the upper bound of the
+access index of each band.
+
+.. autosummary::
+   :toctree: api/
+
+   compute_ptal
+   PTALParams
+   ptal_band
+
+Grids
+-----
+
+.. autosummary::
+   :toctree: api/
+
+   create_square_grid
+   create_hex_grid
+   assign_values_to_grid_cells
+   fill_grid_from_nearest
+
+Service supply and corridors
+----------------------------
+
+.. autosummary::
+   :toctree: api/
+
+   build_route_stop_graph
+   TransitSupply
+   route_frequency_on
+   segment_transects
+   desire_lines
+
+Walking networks
+----------------
+
+.. autosummary::
+   :toctree: api/
+
+   assign_nearest_node
+   network_distances
+   gdfs_to_multigraph
+
+Multiplex networks
+------------------
+
+.. autosummary::
+   :toctree: api/
+
+   build_multiplex
+   add_waiting_times
+   travel_times
+   isochrone_grid
+   plot_multiplex_network
+
+Centrality and resilience
+-------------------------
+
+.. autosummary::
+   :toctree: api/
+
+   multiplex_to_graph
+   multiplex_centrality
+   centrality_summary_by_layer
+   connectivity_summary
+   resilience_by_edge_group
+   mode_resilience

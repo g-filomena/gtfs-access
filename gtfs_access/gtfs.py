@@ -10,7 +10,8 @@ from zipfile import ZipFile
 import geopandas as gpd
 import numpy as np
 import pandas as pd
-from shapely.geometry import LineString
+from shapely.geometry import LineString, Point
+from shapely.ops import substring
 from shapely.wkt import loads as load_wkt
 
 GTFS_TABLES: tuple[str, ...] = (
@@ -576,32 +577,103 @@ def load_feeds(
     )
 
 
-def split_routes_at_stops(routes_gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
-    """Split LineString routes into one segment per consecutive pair of vertices.
+def _direction_key(values: pd.Series) -> pd.Series:
+    """Direction IDs as text ("0", "1"), whether read as numbers or text; missing ones are "0"."""
+    numeric = pd.to_numeric(values, errors="coerce")
+    as_number = numeric.round().astype("Int64").astype("string")
+    return values.astype("string").str.strip().where(numeric.isna(), as_number).fillna("0")
 
-    Each segment keeps the route's columns, plus ``route_length``, ``length`` and, when the
-    route has a ``duration``, ``time`` (minutes, prorated by length).
+
+def _stops_along_routes(
+    routes: gpd.GeoDataFrame, stops: gpd.GeoDataFrame, max_distance: float
+) -> list[list[tuple[float, object]]]:
+    """For each route, its stops within ``max_distance``: (position along the line, stop_id)."""
+    keys = [key for key in ("feed", "route_id", "direction_id") if key in routes and key in stops]
+    stops = stops.to_crs(routes.crs).reset_index(drop=True)
+    stop_keys = stops[keys].copy()
+    route_keys = routes[keys].copy()
+    if "direction_id" in keys:
+        stop_keys["direction_id"] = _direction_key(stop_keys["direction_id"])
+        route_keys["direction_id"] = _direction_key(route_keys["direction_id"])
+    stop_groups = (
+        {
+            key: group.index.to_numpy()
+            for key, group in stop_keys.astype(str).groupby(keys, sort=False)
+        }
+        if keys
+        else {(): stops.index.to_numpy()}
+    )
+
+    out = []
+    for position, key in enumerate(route_keys.astype(str).itertuples(index=False, name=None)):
+        line = routes.geometry.iloc[position]
+        candidates = stops.loc[stop_groups.get(key, [])]
+        near = candidates.loc[candidates.geometry.distance(line) <= max_distance]
+        along = sorted(
+            zip(line.project(near.geometry), near["stop_id"], strict=True), key=lambda x: x[0]
+        )
+        out.append(along)
+    return out
+
+
+def split_routes_at_stops(
+    routes_gdf: gpd.GeoDataFrame,
+    stops_gdf: gpd.GeoDataFrame | None = None,
+    *,
+    max_distance: float = 50.0,
+) -> gpd.GeoDataFrame:
+    """Split routes into one segment per pair of consecutive stops.
+
+    The stops of a route are those of ``stops_gdf`` (as returned by :func:`load_feeds`) with
+    its ``route_id`` (and ``direction_id`` and ``feed``, when both have them) within
+    ``max_distance`` of its line, in their order along it. Without ``stops_gdf``, the
+    vertices of the line stand for the stops, as in routes drawn from stop to stop
+    (``use_shapes=False``).
+
+    Each segment keeps the route's columns, plus ``route_index`` (the route's position in
+    ``routes_gdf``), ``seq`` (the segment's position along the route), ``from_stop`` and
+    ``to_stop``, ``route_length``, ``length`` and, when the route has a ``duration``,
+    ``time``: minutes, the duration prorated by length between the first and last stops.
+    The ``duration`` of :func:`load_feeds` covers the stops in its study area and time
+    window, so ``stops_gdf`` should come from the same call. GTFS times are in whole
+    minutes: a duration of 0 counts as half a minute.
     """
     if routes_gdf.empty:
         return routes_gdf.copy()
+    routes = routes_gdf.reset_index(drop=True)
+    along_routes = None
+    if stops_gdf is not None:
+        along_routes = _stops_along_routes(routes, stops_gdf, max_distance)
+
     rows: list[pd.Series] = []
-    for _, row in routes_gdf.iterrows():
-        geom = row.geometry
-        if geom is None or geom.is_empty or geom.geom_type != "LineString":
+    for index, row in routes.iterrows():
+        line = row.geometry
+        if line is None or line.is_empty or line.geom_type != "LineString":
             continue
-        coords = list(geom.coords)
-        if len(coords) < 2:
-            continue
-        route_length = geom.length
-        for start, end in zip(coords[:-1], coords[1:], strict=False):
-            segment = LineString([start, end])
+        if along_routes is None:
+            along = [(line.project(Point(xy)), None) for xy in line.coords]
+        else:
+            along = along_routes[index]
+        route_length = line.length
+        span = along[-1][0] - along[0][0] if along else 0.0
+        has_duration = "duration" in row and pd.notna(row["duration"]) and span > 0
+        seq = 0
+        for (start, from_stop), (end, to_stop) in zip(along[:-1], along[1:], strict=True):
+            if end - start <= 1e-6:  # stops at the same point
+                continue
             new_row = row.copy()
+            new_row["route_index"] = index
+            new_row["seq"] = seq
+            new_row["from_stop"] = from_stop
+            new_row["to_stop"] = to_stop
             new_row["route_length"] = route_length
-            new_row["geometry"] = segment
-            new_row["length"] = segment.length
-            if "duration" in row and pd.notna(row["duration"]) and route_length > 0:
-                new_row["time"] = segment.length * float(row["duration"]) / route_length
+            new_row["geometry"] = substring(line, start, end)
+            new_row["length"] = end - start
+            if has_duration:
+                duration = max(float(row["duration"]), 0.5)  # 0: under a minute
+                new_row["time"] = (end - start) * duration / span
             rows.append(new_row)
+            seq += 1
     if not rows:
         return gpd.GeoDataFrame(columns=routes_gdf.columns, geometry="geometry", crs=routes_gdf.crs)
     return gpd.GeoDataFrame(rows, geometry="geometry", crs=routes_gdf.crs).reset_index(drop=True)
