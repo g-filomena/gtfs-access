@@ -16,6 +16,8 @@ cache/
 docs/cache/
 docs/output/
 docs/data/
+docs/_build/
+docs/api/
 
 # data archives and local databases
 *.zip
