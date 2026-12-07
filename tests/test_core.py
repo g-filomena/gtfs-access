@@ -332,6 +332,16 @@ def test_connectivity_summary_path_costs(directed):
     assert summary["mean_shortest_path_cost"] == pytest.approx(np.mean(costs))
 
 
+def test_igraph_centrality_accepts_zero_costs():
+    pytest.importorskip("igraph")
+    from gtfs_access import multiplex_centrality
+
+    nodes = gpd.GeoDataFrame({"m_nodeID": [0, 1, 2]}, geometry=[Point(0, 0)] * 3, crs=CRS)
+    edges = pd.DataFrame({"u": [0, 1], "v": [1, 2], "time_wt": [0.0, 1.0]})
+    result = multiplex_centrality(nodes, edges, backend="igraph")
+    assert result["betweenness_time_wt"].tolist() == pytest.approx([0, 1, 0])
+
+
 def test_centrality_backend_is_checked():
     from gtfs_access import multiplex_centrality
 

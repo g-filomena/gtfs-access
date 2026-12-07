@@ -112,7 +112,11 @@ def _igraph_centrality(
     ig_graph = ig.Graph(
         n=len(nodes), edges=[(index[u], index[v]) for u, v, _ in edges], directed=False
     )
-    weights = [float(w) for _, _, w in edges]
+    weights = np.array([float(w) for _, _, w in edges])
+    # igraph's betweenness refuses zero weights, and counts paths with a tolerance of 1e-10 of
+    # their length: a billionth of the longest edge stands for zero.
+    floor = 1e-9 * (weights.max() if len(weights) and weights.max() > 0 else 1.0)
+    weights = np.maximum(weights, floor).tolist()
     n = len(nodes)
     out: dict[str, dict] = {}
 
@@ -167,7 +171,9 @@ def multiplex_centrality(
 
     ``backend`` computes betweenness and closeness with ``"igraph"`` (``pip install
     gtfs-access[igraph]``), much faster on large networks, or ``"networkx"``; ``"auto"`` uses
-    igraph when it is installed. Both give the same values, the same sample included.
+    igraph when it is installed. Both give the same values, the same sample included, as
+    long as every edge costs more than zero: with zero-cost edges, neither counts the
+    shortest paths exactly.
     """
     backend = _resolve_backend(backend)
     graph = multiplex_to_graph(nodes_gdf, edges_gdf, node_id=node_id, weight=weight)
