@@ -46,6 +46,7 @@ docs = [
 ]
 
 [project.urls]
+Documentation = "https://gtfs-access.readthedocs.io"
 Source = "https://github.com/g-filomena/gtfs_access"
 
 [tool.setuptools.packages.find]
