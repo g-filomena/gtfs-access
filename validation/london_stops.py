@@ -1,6 +1,6 @@
 """Stops by route with their AM-peak frequency, from the BODS GTFS for London.
 
-Usage: python london_stops.py DATA [DATE]; DATA holds ``bods_london.zip``. DATE (ISO) is a
+Usage: python london_stops.py DATA [DATE]; downloads ``bods_london.zip`` into DATA if missing. DATE (ISO) is a
 term-time weekday; by default the busiest Wednesday in the first 60 days of the feed.
 Writes ``DATA/bods_stops_ampeak.gpkg``.
 """
@@ -10,11 +10,11 @@ import sys
 import time
 from pathlib import Path
 
-from gtfs_access import PTAL_AM_PEAK, busiest_service_date, feed_to_gdfs, read_feed
+from gtfs_access import PTAL_AM_PEAK, busiest_service_date, feed_to_gdfs, fetch, read_feed
 
 data = Path(sys.argv[1])
 start = time.time()
-feed = read_feed(data / "bods_london.zip", time_window=PTAL_AM_PEAK)
+feed = read_feed(fetch("bods_london", data), time_window=PTAL_AM_PEAK)
 print("read", {name: len(table) for name, table in feed.items()}, f"{time.time() - start:.0f} s")
 if len(sys.argv) > 2:
     date = dt.date.fromisoformat(sys.argv[2])

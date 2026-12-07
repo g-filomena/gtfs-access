@@ -2,7 +2,7 @@
 
 Inputs, in ``DATA`` (see ``validation/README.md`` for where each comes from):
 
-* ``2015  PTALs Grid Values 280515.xlsx`` (or ``ptal2015_grid.csv``): TfL's 2015 PTAL grid,
+* TfL's 2015 PTAL grid, downloaded by ``fetch("tfl_ptal_2015")`` and cached as ``ptal2015_grid.csv``,
   one point every 100 m with its access index (``AI2015``) and band (``PTAL2015``);
 * ``london_walk.gpkg``: the OpenStreetMap walk network of Greater London (layers ``nodes``,
   ``edges``, EPSG:27700);
@@ -22,12 +22,13 @@ from __future__ import annotations
 import json
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 import geopandas as gpd
 import pandas as pd
 
-from gtfs_access import compute_ptal
+from gtfs_access import compute_ptal, fetch
 
 BANDS = ["0", "1a", "1b", "2", "3", "4", "5", "6a", "6b"]
 # Underground stations opened after 2015: TfL's 2015 grid cannot count them.
@@ -39,7 +40,9 @@ def load_tfl_grid(data: Path) -> gpd.GeoDataFrame:
     if csv.exists():
         grid = pd.read_csv(csv, dtype={"PTAL2015": str})
     else:
-        grid = pd.read_excel(data / "2015  PTALs Grid Values 280515.xlsx", dtype={"PTAL2015": str})
+        with zipfile.ZipFile(fetch("tfl_ptal_2015", data)) as archive:
+            (xlsx,) = [name for name in archive.namelist() if name.endswith(".xlsx")]
+            grid = pd.read_excel(archive.open(xlsx), dtype={"PTAL2015": str})
         grid.to_csv(csv, index=False)
     return gpd.GeoDataFrame(grid, geometry=gpd.points_from_xy(grid["X"], grid["Y"]), crs=27700)
 

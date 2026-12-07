@@ -1,7 +1,7 @@
 """PTAL for the Liverpool City Region from local GTFS zips and a pre-built walk network.
 
-Usage: python run_lcr_ptal.py [ROOT]; ROOT (default ../../gtfs-outputs) holds input/*.zip,
-input/LCR-Boundary.gpkg, output/nodes.gkpg and output/edges_ped.gpkg.
+Usage: python run_lcr_ptal.py [ROOT]; ROOT (default ../data/lcr) holds feeds_2025/*.zip,
+LCR-Boundary.gpkg, network/nodes.gpkg and network/edges_ped.gpkg. Writes outputs/ptal/.
 """
 
 import sys
@@ -12,9 +12,9 @@ import geopandas as gpd
 from gtfs_access import PTAL_AM_PEAK, compute_ptal, create_square_grid, load_feeds
 
 HERE = Path(__file__).resolve().parent
-ROOT = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent.parent / "gtfs-outputs"
-OUT = ROOT / "ptal"
-OUT.mkdir(exist_ok=True)
+ROOT = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "data" / "lcr"
+OUT = ROOT / "outputs" / "ptal"
+OUT.mkdir(parents=True, exist_ok=True)
 CRS = "EPSG:27700"
 FEEDS = [
     "Merseyrail",
@@ -30,9 +30,9 @@ FEEDS = [
 ]
 GRID = 250
 
-area = gpd.read_file(ROOT / "input/LCR-Boundary.gpkg").to_crs(CRS).union_all()
+area = gpd.read_file(ROOT / "LCR-Boundary.gpkg").to_crs(CRS).union_all()
 routes, stops = load_feeds(
-    [ROOT / "input" / f"{name}.zip" for name in FEEDS],
+    [ROOT / "feeds_2025" / f"{name}.zip" for name in FEEDS],
     crs=CRS,
     time_window=PTAL_AM_PEAK,
     weekday="wednesday",
@@ -40,8 +40,8 @@ routes, stops = load_feeds(
 )
 stops.to_file(OUT / "stops_route_level.gpkg", driver="GPKG")
 
-nodes = gpd.read_file(ROOT / "output/nodes.gkpg")
-edges = gpd.read_file(ROOT / "output/edges_ped.gpkg")
+nodes = gpd.read_file(ROOT / "network" / "nodes.gpkg")
+edges = gpd.read_file(ROOT / "network" / "edges_ped.gpkg")
 grid = create_square_grid(nodes, side_length=GRID, study_area=area)
 print("stops", len(stops), "grid cells", len(grid), flush=True)
 

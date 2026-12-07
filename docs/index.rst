@@ -49,7 +49,8 @@ Typical use
    m_nodes, m_edges = ga.build_multiplex(nodes, edges, routes, stops_gdf=stops)
    times = ga.travel_times(m_nodes, m_edges, origin_point)  # minutes, with expected waits
 
-The User Guide goes through both on central Liverpool.
+The User Guide goes through both on Milan, from open data, and validates ``compute_ptal``
+against TfL's PTAL grid for London.
 
 Documentation content
 ---------------------

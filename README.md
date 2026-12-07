@@ -134,8 +134,10 @@ OpenTripPlanner.
 ## Documentation
 
 The [documentation](https://gtfs-access.readthedocs.io/en/latest/) has the API reference
-and a User Guide with two notebooks on central Liverpool, one for PTAL and one for multiplex
-networks. To build it locally, `pip install -e ".[docs]"` and `make html` in `docs/`.
+and a User Guide: PTAL and a multiplex network for Milan, and the validation against TfL's
+PTAL grid for London. The notebooks download their data, with its licences, through
+`fetch`, `walk_network` and `osm_boundary`. To build the documentation locally,
+`pip install -e ".[docs]"` and `make html` in `docs/`.
 
 `examples/` has the scripts behind the PTAL map of the Liverpool City Region.
 
