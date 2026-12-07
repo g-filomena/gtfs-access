@@ -129,10 +129,13 @@ counted once per ride.
 These measures describe the structure of the network. For timetable routing, use R5 or
 OpenTripPlanner.
 
-## Examples
+## Documentation
 
-`examples/` has two Liverpool City Region notebooks, one for PTAL by mode and one for
-multiplex centrality and resilience, plus the scripts behind the LCR PTAL map.
+`docs/` holds the documentation: the API reference and a User Guide with two notebooks on
+central Liverpool, one for PTAL and one for multiplex networks. Build it with
+`pip install -e ".[docs]"` and `make html` in `docs/`.
+
+`examples/` has the scripts behind the PTAL map of the Liverpool City Region.
 
 ## Licence
 
