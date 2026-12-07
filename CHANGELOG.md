@@ -59,6 +59,12 @@ The API was renamed for consistency. The old names are gone, with no aliases.
 - New: `travel_times` and `isochrone_grid` (hex or square cells), on the multiplex network.
   They replace the notebooks' `paths_sources_target` with SciPy's Dijkstra.
 
+### Metrics
+
+- `multiplex_centrality(backend=...)`: betweenness and closeness with igraph, when it is
+  installed (`gtfs-access[igraph]`). It gives NetworkX's values, the same sample included,
+  about 30 times faster.
+
 ### Grids
 
 - Fixed: `assign_values_to_grid_cells` dropped points lying on a cell edge.
@@ -75,6 +81,7 @@ The API was renamed for consistency. The old names are gone, with no aliases.
 
 - MIT licence.
 - `tqdm` dropped; `scipy` added.
+- Optional extra `igraph`, for centrality.
 
 ## 0.4.0
 

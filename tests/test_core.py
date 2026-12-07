@@ -4,6 +4,8 @@ from pathlib import Path
 from zipfile import ZipFile
 
 import geopandas as gpd
+import networkx as nx
+import numpy as np
 import pandas as pd
 import pytest
 from shapely.geometry import LineString, Point, box
@@ -283,6 +285,37 @@ def test_multiplex_metrics():
     assert "delta_largest_component_ratio" in resilience.columns
     mode = mode_resilience(nodes, edges, sample_size=None)
     assert list(mode["removed_group"]) == ["bus"]
+
+
+@pytest.mark.parametrize("approximate_k", [None, 1, 12])
+def test_igraph_centrality_matches_networkx(approximate_k):
+    pytest.importorskip("igraph")
+    from gtfs_access import multiplex_centrality
+
+    graph = nx.connected_watts_strogatz_graph(40, 4, 0.3, seed=1)
+    graph.add_edges_from([(100, 101), (101, 102)])  # a second component
+    nodes = gpd.GeoDataFrame(
+        {"m_nodeID": list(graph.nodes)},
+        geometry=[Point(i, 0) for i in range(graph.number_of_nodes())],
+        crs=CRS,
+    )
+    rng = np.random.default_rng(0)
+    edges = pd.DataFrame(
+        [(u, v, float(rng.integers(1, 5))) for u, v in graph.edges], columns=["u", "v", "time_wt"]
+    )
+    edges = pd.concat([edges, edges.head(5).assign(time_wt=0.5)])  # parallel edges
+    kwargs = {"approximate_k": approximate_k, "random_state": 3}
+    expected = multiplex_centrality(nodes, edges, backend="networkx", **kwargs)
+    result = multiplex_centrality(nodes, edges, backend="igraph", **kwargs)
+    for column in ["betweenness_time_wt", "closeness_time_wt"]:
+        np.testing.assert_allclose(result[column], expected[column], atol=1e-12)
+
+
+def test_centrality_backend_is_checked():
+    from gtfs_access import multiplex_centrality
+
+    with pytest.raises(ValueError):
+        multiplex_centrality(gpd.GeoDataFrame(), gpd.GeoDataFrame(), backend="graph-tool")
 
 
 def _multiplex_line():

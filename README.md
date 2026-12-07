@@ -18,6 +18,8 @@ pip install gtfs-access
 ```
 
 It needs Python 3.10+, with pandas, GeoPandas, Shapely, NetworkX, SciPy and Matplotlib.
+`pip install gtfs-access[igraph]` adds igraph, which `multiplex_centrality` uses to compute
+betweenness and closeness much faster.
 
 ## PTAL
 
