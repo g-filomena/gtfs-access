@@ -33,6 +33,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7", "ruff>=0.4", "build", "twine"]
+osm = ["osmnx>=2.0"]
 validation = ["openpyxl", "osmnx>=2.0"]
 examples = ["jupyter>=1.0", "nbformat>=5.9"]
 igraph = ["igraph>=0.10"]

@@ -9,6 +9,47 @@ GeoPandas, graph algorithms to SciPy, NetworkX and, optionally, igraph.
 
 .. currentmodule:: gtfs_access
 
+Data sources
+------------
+
+Open feeds that download without an account, with their publisher and licence
+(``SOURCES``, ``BODS_REGIONS``). ``fetch`` keeps each download with a ``.source.json``
+recording where it came from and under which licence.
+
+.. autosummary::
+   :toctree: api/
+
+   fetch
+   sources_table
+   data_dir
+   bods_source
+   DataSource
+
+OpenStreetMap
+-------------
+
+Walking networks and boundaries through OSMnx (``pip install gtfs-access[osm]``). Results
+made from OpenStreetMap must credit its contributors: ``OSM_ATTRIBUTION``.
+
+.. autosummary::
+   :toctree: api/
+
+   walk_network
+   osm_boundary
+   osm_stations
+
+National Rail timetables
+------------------------
+
+The National Rail timetable (CIF, from the Rail Data Marketplace) as GTFS, with the stations
+placed by NaPTAN.
+
+.. autosummary::
+   :toctree: api/
+
+   cif_to_gtfs
+   rail_stations_from_naptan
+
 GTFS feeds
 ----------
 
@@ -67,6 +108,19 @@ Grids
    create_hex_grid
    assign_values_to_grid_cells
    fill_grid_from_nearest
+
+Maps
+----
+
+Grid values as smoothed surfaces with filled contours: the PTAL access index in its bands
+(``PTAL_LEVELS``) and travel times as isochrones (``ISOCHRONE_LEVELS``).
+
+.. autosummary::
+   :toctree: api/
+
+   plot_ptal_surface
+   plot_isochrones
+   plot_surface
 
 Service supply and corridors
 ----------------------------

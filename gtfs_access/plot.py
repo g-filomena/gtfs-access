@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib.colors import BoundaryNorm
 from mpl_toolkits.mplot3d.art3d import Line3DCollection
+from scipy.ndimage import gaussian_filter
+from scipy.spatial import cKDTree
 
 
 def plot_multiplex_network(
@@ -68,3 +72,188 @@ def plot_multiplex_network(
         ax.set_aspect("equal")
     fig.canvas.draw()
     return fig
+
+
+# Lower edges of the PTAL bands 1a ... 6b; the surface starts at 0.5, below which a point
+# has almost no service.
+PTAL_LEVELS = (0.5, 2.5, 5.0, 10.0, 15.0, 20.0, 25.0, 40.0)
+ISOCHRONE_LEVELS = (0, 5, 10, 15, 20, 30, 45, 60)
+BOUNDARY_COLOR = "#b22222"
+
+
+def _cell_size(grid) -> float:
+    """The side of a grid's cells, or the spacing of a regular grid of points."""
+    area = float(np.median(grid.geometry.area))
+    if area > 0:
+        return float(np.sqrt(area))
+    # points: the median distance to the nearest other point (TfL's grid is not exact)
+    coords = np.column_stack([grid.geometry.x.to_numpy(), grid.geometry.y.to_numpy()])
+    if len(coords) < 2:
+        raise ValueError("cannot tell the grid spacing: give cell_size")
+    distances, _ = cKDTree(coords).query(coords, k=2)
+    return float(np.median(distances[:, 1]))
+
+
+def _raster(grid, column: str, fill_value: float | None, cell: float | None = None):
+    """Cell values on a regular raster, from the centroids of a square grid (or its points)."""
+    centroids = grid.geometry.centroid
+    cell = cell or _cell_size(grid)
+    x0, y0 = centroids.x.min(), centroids.y.min()
+    cols = np.rint((centroids.x - x0) / cell).astype(int).to_numpy()
+    rows = np.rint((centroids.y - y0) / cell).astype(int).to_numpy()
+    values = np.full((rows.max() + 1, cols.max() + 1), np.nan)
+    values[rows, cols] = grid[column].to_numpy(dtype=float)
+    covered = np.zeros(values.shape, dtype=bool)
+    covered[rows, cols] = True
+    if fill_value is not None:
+        values = np.where(np.isnan(values), fill_value, values)
+    xs = x0 + np.arange(values.shape[1]) * cell
+    ys = y0 + np.arange(values.shape[0]) * cell
+    return xs, ys, values, covered
+
+
+def plot_surface(
+    grid,
+    column: str,
+    levels,
+    *,
+    ax=None,
+    boundary=None,
+    streets=None,
+    overlays=(),
+    sigma: float = 1.0,
+    fill_value: float | None = None,
+    cell_size: float | None = None,
+    cmap="RdYlBu_r",
+    dark: bool = True,
+    extend: str = "max",
+    label: str | None = None,
+    attribution: str | None = None,
+    figsize=(8, 8),
+):
+    """A grid's values as a smoothed surface with filled contours.
+
+    The cell values are smoothed with a Gaussian filter of ``sigma`` cells and drawn in the
+    bands between ``levels``. With ``fill_value`` the empty cells count as that value (0 for
+    an access index, so the surface fades at the edge of the served area); without it they
+    are left out of the smoothing.
+
+    Parameters
+    ----------
+    grid
+        Square grid cells with ``column`` (``create_square_grid`` output), or the points of a
+        regular grid, such as TfL's PTAL grid.
+    levels
+        Band edges, increasing. Values below the first are not drawn; values above the last
+        are drawn with the colour of the last band if ``extend`` is ``"max"`` or ``"both"``.
+    cell_size
+        The side of the cells or the spacing of the points; by default from the grid.
+    boundary
+        Polygons drawn as outlines, e.g. the study area.
+    streets
+        Lines drawn thin under the surface, e.g. the walking network.
+    overlays
+        ``(GeoDataFrame, kwargs)`` pairs drawn over the surface with ``GeoDataFrame.plot``,
+        e.g. the rail lines.
+    dark
+        Black page with white text (the default), or white page with black text.
+    attribution
+        Text written small in the bottom left corner, e.g. ``OSM_ATTRIBUTION``.
+
+    Returns
+    -------
+    fig, ax
+    """
+    page, text = ("black", "white") if dark else ("white", "black")
+    if ax is None:
+        fig, ax = plt.subplots(figsize=figsize, facecolor=page)
+    else:
+        fig = ax.figure
+    ax.set_facecolor(page)
+
+    xs, ys, values, covered = _raster(grid, column, fill_value, cell_size)
+    known = ~np.isnan(values)
+    weight = gaussian_filter(known.astype(float), sigma)
+    smooth = gaussian_filter(np.where(known, values, 0.0), sigma)
+    if fill_value is None:
+        smooth = np.divide(smooth, weight, out=np.full_like(smooth, np.nan), where=weight > 1e-6)
+    footprint = gaussian_filter(covered.astype(float), sigma) > 0.15
+    hidden = ~footprint | np.isnan(smooth) | (smooth < levels[0])
+    if extend not in ("max", "both"):
+        hidden |= smooth > levels[-1]
+    smooth = np.ma.masked_where(hidden, smooth)
+
+    bounds = list(levels)
+    if extend in ("max", "both"):
+        bounds.append(
+            max(np.nanmax(smooth.filled(np.nan)) if smooth.count() else levels[-1], levels[-1]) + 1
+        )
+    colormap = plt.get_cmap(cmap, len(bounds) - 1)
+    norm = BoundaryNorm(bounds, colormap.N)
+
+    if streets is not None:
+        streets.plot(ax=ax, color="#555555" if dark else "#bbbbbb", linewidth=0.15, zorder=0)
+    surface = ax.contourf(
+        xs,
+        ys,
+        smooth,
+        levels=bounds,
+        cmap=colormap,
+        norm=norm,
+        alpha=0.9 if streets is not None else 1,
+        zorder=1,
+    )
+    for layer, style in overlays:
+        layer.plot(ax=ax, **{"zorder": 2, **style})
+    if boundary is not None:
+        boundary.boundary.plot(ax=ax, color=BOUNDARY_COLOR, linewidth=0.6, zorder=3)
+
+    west, south, east, north = grid.total_bounds
+    ax.set_xlim(west, east)
+    ax.set_ylim(south, north)
+    ax.set_aspect("equal")
+    ax.set_axis_off()
+
+    colorbar = fig.colorbar(surface, ax=ax, shrink=0.5, pad=0.03, ticks=list(levels))
+    colorbar.ax.set_yticklabels([f"{level:g}" for level in levels])
+    colorbar.outline.set_edgecolor(text)
+    colorbar.ax.yaxis.set_tick_params(color=text, labelcolor=text)
+    if label:
+        colorbar.set_label(label, color=text)
+    if attribution:
+        ax.text(
+            0.0,
+            0.0,
+            attribution,
+            transform=ax.transAxes,
+            fontsize=6,
+            color=text,
+            alpha=0.7,
+            va="bottom",
+        )
+    return fig, ax
+
+
+def plot_ptal_surface(
+    ptal, column: str = "ai", *, levels=PTAL_LEVELS, label="PTAL access index", **kwargs
+):
+    """The access index of ``compute_ptal`` as a smoothed surface, in the PTAL bands.
+
+    Cells without service count as 0, so the surface fades at the edge of the served area.
+    Takes the keyword arguments of ``plot_surface``.
+    """
+    kwargs.setdefault("fill_value", 0.0)
+    return plot_surface(ptal, column, levels, label=label, **kwargs)
+
+
+def plot_isochrones(
+    grid, column: str = "time", *, levels=ISOCHRONE_LEVELS, label="Minutes", **kwargs
+):
+    """Travel times of ``isochrone_grid`` as smoothed isochrone bands.
+
+    Short times are red and long times blue; cells beyond the last level are not drawn.
+    Takes the keyword arguments of ``plot_surface``.
+    """
+    kwargs.setdefault("cmap", "RdYlBu")
+    kwargs.setdefault("extend", "neither")
+    return plot_surface(grid, column, levels, label=label, **kwargs)
