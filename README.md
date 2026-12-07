@@ -1,3 +1,5 @@
+[![Documentation Status](https://img.shields.io/readthedocs/gtfs-access/latest?label=docs)](https://gtfs-access.readthedocs.io/en/latest/?badge=latest)
+
 # gtfs-access
 
 Public transport accessibility from GTFS feeds, with GeoDataFrames in and out:
@@ -131,9 +133,9 @@ OpenTripPlanner.
 
 ## Documentation
 
-`docs/` holds the documentation: the API reference and a User Guide with two notebooks on
-central Liverpool, one for PTAL and one for multiplex networks. Build it with
-`pip install -e ".[docs]"` and `make html` in `docs/`.
+The [documentation](https://gtfs-access.readthedocs.io/en/latest/) has the API reference
+and a User Guide with two notebooks on central Liverpool, one for PTAL and one for multiplex
+networks. To build it locally, `pip install -e ".[docs]"` and `make html` in `docs/`.
 
 `examples/` has the scripts behind the PTAL map of the Liverpool City Region.
 
