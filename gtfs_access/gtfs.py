@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import warnings
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from zipfile import ZipFile
@@ -380,17 +381,84 @@ def _with_trip_durations(trips: pd.DataFrame, stop_times: pd.DataFrame) -> pd.Da
 
 
 def _geometries_from_stops(trips: pd.DataFrame, stop_times: pd.DataFrame) -> pd.DataFrame:
-    points = stop_times[["trip_id", "stop_sequence", "geometry"]].dropna(subset=["geometry"])
+    points = stop_times[["trip_id", "stop_sequence", "stop_id", "geometry"]].dropna(
+        subset=["geometry"]
+    )
     points = points.sort_values(["trip_id", "stop_sequence"])
-    lines = points.groupby("trip_id")["geometry"].agg(list)
-    lines = lines[lines.str.len().gt(1)].map(LineString).rename("geometry")
-    return trips.merge(lines, left_on="trip_id", right_index=True, how="inner")
+    grouped = points.groupby("trip_id")
+    lines = grouped["geometry"].agg(list)
+    keep = lines.str.len().gt(1)
+    patterns = grouped["stop_id"].agg(lambda ids: "|" + "|".join(map(str, ids)) + "|")
+    frame = pd.DataFrame({"pattern": patterns[keep], "geometry": lines[keep].map(LineString)})
+    return _merge_partial_patterns(trips.merge(frame, left_on="trip_id", right_index=True))
 
 
-def _geometries_from_shapes(trips: pd.DataFrame, shapes: pd.DataFrame) -> pd.DataFrame:
+def _merge_partial_patterns(trips: pd.DataFrame) -> pd.DataFrame:
+    """Give trips cut by the time window the geometry of the whole pattern they belong to.
+
+    The time window keeps only the stop times inside it, so a trip that starts before the
+    window or ends after it shows part of its stops. It takes the geometry of the longest
+    stop pattern of its route and direction that contains its own, and the mean duration of
+    the trips that run that whole pattern.
+    """
+    if trips.empty:
+        return trips.drop(columns="pattern")
+    keys = ["route_id", "direction_id"] if "direction_id" in trips.columns else ["route_id"]
+    trips = trips.copy()
+    canonical = pd.Series(index=trips.index, dtype=object)
+    geometries = pd.Series(index=trips.index, dtype=object)
+    for _, group in trips.groupby(keys, dropna=False):
+        unique = group.drop_duplicates("pattern")
+        order = unique["pattern"].str.count(r"\|").sort_values(ascending=False).index
+        whole: list[tuple[str, object]] = []
+        mapping: dict[str, tuple[str, object]] = {}
+        for index in order:
+            pattern, geometry = unique.at[index, "pattern"], unique.at[index, "geometry"]
+            container = next((entry for entry in whole if pattern in entry[0]), None)
+            if container is None:
+                container = (pattern, geometry)
+                whole.append(container)
+            mapping[pattern] = container
+        canonical.loc[group.index] = [mapping[p][0] for p in group["pattern"]]
+        geometries.loc[group.index] = [mapping[p][1] for p in group["pattern"]]
+    partial = canonical.ne(trips["pattern"])
+    trips["geometry"] = geometries
+    if "duration" in trips.columns and partial.any():
+        whole_duration = trips.loc[~partial].groupby(canonical[~partial])["duration"].mean()
+        filled = canonical[partial].map(whole_duration)
+        trips.loc[partial, "duration"] = filled.fillna(trips.loc[partial, "duration"])
+    return trips.drop(columns="pattern")
+
+
+def _geometries_from_shapes(
+    trips: pd.DataFrame, shapes: pd.DataFrame, stops: pd.DataFrame | None = None
+) -> pd.DataFrame:
+    """Trip geometries from ``shapes.txt``.
+
+    With ``stops``, shapes with a point farther than about 5 km (0.05 degrees) outside the
+    stops' bounding box are left out: some feeds publish broken shapes.
+    """
     if shapes.empty or "shape_id" not in trips:
         return pd.DataFrame(columns=[*trips.columns, "geometry"])
     shapes = shapes.dropna(subset=["shape_pt_lon", "shape_pt_lat", "shape_pt_sequence"]).copy()
+    if stops is not None and len(stops):
+        xs = stops.geometry.map(lambda point: point.x)
+        ys = stops.geometry.map(lambda point: point.y)
+        pad = 0.05
+        outside = ~(
+            shapes["shape_pt_lon"].between(xs.min() - pad, xs.max() + pad)
+            & shapes["shape_pt_lat"].between(ys.min() - pad, ys.max() + pad)
+        )
+        broken = shapes.loc[outside, "shape_id"].unique()
+        if len(broken):
+            warnings.warn(
+                f"{len(broken)} shapes lie away from the feed's stops and were ignored; "
+                "their trips are drawn from stop to stop",
+                stacklevel=4,
+            )
+            shapes = shapes.loc[~shapes["shape_id"].isin(broken)]
+    if shapes.empty:
+        return pd.DataFrame(columns=[*trips.columns, "geometry"])
     shapes["geometry"] = gpd.points_from_xy(shapes["shape_pt_lon"], shapes["shape_pt_lat"])
     shapes = shapes.sort_values(["shape_id", "shape_pt_sequence"])
     lines = shapes.groupby("shape_id")["geometry"].agg(list)
@@ -502,9 +570,11 @@ def feed_to_gdfs(
 
     trips = _with_trip_durations(trips, stop_times)
     if use_shapes and not feed.get("shapes", pd.DataFrame()).empty and "shape_id" in trips:
-        with_geometry = _geometries_from_shapes(trips, feed["shapes"])
-        if with_geometry.empty:
-            with_geometry = _geometries_from_stops(trips, stop_times)
+        with_geometry = _geometries_from_shapes(trips, feed["shapes"], stops)
+        missing = trips.loc[~trips["trip_id"].isin(with_geometry["trip_id"])]
+        if len(missing):
+            from_stops = _geometries_from_stops(missing, stop_times)
+            with_geometry = pd.concat([with_geometry, from_stops], ignore_index=True)
     else:
         with_geometry = _geometries_from_stops(trips, stop_times)
 
