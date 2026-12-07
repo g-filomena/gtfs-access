@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Multiplex
+
+- Fixed: the expected wait was added to every segment of a route, so transit was hardly
+  ever faster than walking. It now counts once per ride: half of it on each link between a
+  stop and the street.
+- Fixed: routes drawn from `shapes.txt` were split at every vertex of the shape, so riders
+  could board anywhere along them. `build_multiplex(stops_gdf=...)` and
+  `split_routes_at_stops(routes, stops)` split them at their stops.
+- Fixed: ride times spread a trip's duration over the whole shape, rather than between the
+  first and last stops it covers.
+- Each route has its own stop nodes: changing route means walking to its stop and waiting.
+- `add_waiting_times` drops `one_direction`.
+
 ### Packaging
 
 - Flat layout: the package is in `gtfs_access/` at the top of the repository, as in

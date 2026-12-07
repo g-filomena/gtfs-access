@@ -107,7 +107,7 @@ freq = route_frequency_on(edges, routes, direction_column="direction_id", group_
 ```python
 from gtfs_access import build_multiplex, mode_resilience, multiplex_centrality
 
-m_nodes, m_edges = build_multiplex(nodes, edges, routes, study_area=boundary)
+m_nodes, m_edges = build_multiplex(nodes, edges, routes, stops_gdf=stops, study_area=boundary)
 centrality = multiplex_centrality(m_nodes, m_edges, approximate_k=500)
 removal = mode_resilience(m_nodes, m_edges)
 ```
@@ -121,8 +121,10 @@ times = travel_times(m_nodes, m_edges, duomo_point)  # minutes, with expected wa
 grid = isochrone_grid(m_nodes, m_edges, duomo_point, side_length=100, study_area=boundary)
 ```
 
-`build_multiplex` links each stop on foot to the nearest street node within
-`max_link_distance` (50 m by default). Stops farther away stay unlinked, with a warning.
+`build_multiplex` splits the routes at their stops and links each stop on foot to the nearest
+street node within `max_link_distance` (50 m by default). Stops farther away stay unlinked,
+with a warning. Each route has its own stop nodes, and the expected wait (half the headway) is
+counted once per ride.
 
 These measures describe the structure of the network. For timetable routing, use R5 or
 OpenTripPlanner.
