@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+### Data
+
+- New: `fetch` downloads open feeds once (`SOURCES`: the Bus Open Data Service by region,
+  ATM Milan, Trenord, NaPTAN, TfL's 2015 PTAL grid) and records next to each file its URL,
+  publisher, licence and attribution. `sources_table` lists them.
+- New: `walk_network`, `osm_boundary` and `osm_stations` get walking networks, boundaries and
+  stations from OpenStreetMap through OSMnx (`pip install gtfs-access[osm]`), retrying on
+  other Overpass servers when one is busy, with a GeoPackage cache.
+- New: `cif_to_gtfs` turns the National Rail timetable (CIF) into GTFS for given dates,
+  with short-term cancellations and overlays, and the stations placed by NaPTAN
+  (`rail_stations_from_naptan`).
+- Fixed: shapes far from a feed's stops (the current ATM feed has shapes near 0°N 4°W) are
+  ignored with a warning, and their trips drawn from stop to stop. Until now their routes
+  were lost from the multiplex network.
+- Fixed: drawn from stop to stop, a trip cut by the time window (starting before it or
+  ending after it) became a route variant of its own, with a low frequency and a long
+  expected wait. It now joins the whole pattern that contains it, whose trips give the
+  duration.
+
+### Maps
+
+- New: `plot_ptal_surface` and `plot_isochrones` draw grid values as smoothed surfaces with
+  filled contours, in the PTAL bands or in minutes; `plot_surface` is the general case.
+
 ### Multiplex
 
 - Fixed: the expected wait was added to every segment of a route, so transit was hardly

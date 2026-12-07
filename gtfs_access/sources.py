@@ -1,0 +1,235 @@
+"""Open data sources: where to download them, under which licence, and how to credit them.
+
+``fetch`` downloads a source once into a data folder and writes, next to the file, a
+``<file>.source.json`` with the URL, the publisher, the licence and the download time.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import shutil
+import tempfile
+import urllib.request
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import pandas as pd
+
+USER_AGENT = "gtfs-access (https://github.com/g-filomena/gtfs-access)"
+
+OGL_V3 = (
+    "Open Government Licence v3.0",
+    "https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/",
+)
+OGL_V2 = (
+    "Open Government Licence v2.0",
+    "https://www.nationalarchives.gov.uk/doc/open-government-licence/version/2/",
+)
+CC_BY_4 = ("Creative Commons Attribution 4.0", "https://creativecommons.org/licenses/by/4.0/")
+ODBL = ("Open Database License 1.0", "https://opendatacommons.org/licenses/odbl/1-0/")
+
+OSM_ATTRIBUTION = "© OpenStreetMap contributors"
+"""Attribution for maps and data derived from OpenStreetMap (ODbL 1.0)."""
+
+
+@dataclass(frozen=True)
+class DataSource:
+    """An open dataset that can be downloaded without an account.
+
+    ``url`` is the download URL, or a function that finds the current one (for portals
+    that publish each update under a new address).
+    """
+
+    key: str
+    title: str
+    publisher: str
+    page: str
+    licence: str
+    licence_url: str
+    attribution: str
+    filename: str
+    url: str | Callable[[], str] = field(repr=False)
+    coverage: str = ""
+
+    def download_url(self) -> str:
+        return self.url() if callable(self.url) else self.url
+
+    def record(self) -> dict:
+        """The source's metadata as a dict, without the URL resolver."""
+        record = asdict(self)
+        record.pop("url")
+        return record
+
+
+def _ckan_resource_url(portal: str, package: str, fmt: str) -> Callable[[], str]:
+    """The current download URL of the first ``fmt`` resource of a CKAN package."""
+
+    def resolve() -> str:
+        request = urllib.request.Request(
+            f"{portal}/api/3/action/package_show?id={package}",
+            headers={"User-Agent": USER_AGENT},
+        )
+        with urllib.request.urlopen(request, timeout=60) as response:
+            package_info = json.load(response)["result"]
+        for resource in package_info["resources"]:
+            if (resource.get("format") or "").lower() == fmt.lower():
+                return resource["url"]
+        raise LookupError(f"no {fmt} resource in {portal} package {package}")
+
+    return resolve
+
+
+BODS_REGIONS = (
+    "all",
+    "east_anglia",
+    "east_midlands",
+    "london",
+    "north_east",
+    "north_west",
+    "scotland",
+    "south_east",
+    "south_west",
+    "wales",
+    "west_midlands",
+    "yorkshire",
+)
+
+
+def bods_source(region: str) -> DataSource:
+    """The GTFS timetables of the Bus Open Data Service (England, Scotland and Wales) for a region.
+
+    The feeds carry buses and, in London, the Underground, the DLR and Tramlink; they
+    carry no National Rail services.
+    """
+    if region not in BODS_REGIONS:
+        raise ValueError(f"region must be one of {', '.join(BODS_REGIONS)}")
+    licence, licence_url = OGL_V3
+    return DataSource(
+        key=f"bods_{region}",
+        title=f"Bus Open Data Service timetables, GTFS ({region.replace('_', ' ')})",
+        publisher="Department for Transport",
+        page="https://data.bus-data.dft.gov.uk/",
+        licence=licence,
+        licence_url=licence_url,
+        attribution="Contains public sector information licensed under the Open Government Licence v3.0 (Department for Transport, Bus Open Data Service).",
+        filename=f"bods_{region}.zip",
+        url=f"https://data.bus-data.dft.gov.uk/timetable/download/gtfs-file/{region}/",
+        coverage="Bus services; in London also the Underground, the DLR and Tramlink",
+    )
+
+
+SOURCES: dict[str, DataSource] = {
+    source.key: source
+    for source in [
+        *(bods_source(region) for region in BODS_REGIONS),
+        DataSource(
+            key="milano_atm",
+            title="Orari del trasporto pubblico locale nel Comune di Milano, GTFS",
+            publisher="AMAT - Agenzia Mobilità Ambiente Territorio, Comune di Milano",
+            page="https://dati.comune.milano.it/dataset/ds929-orari-del-trasporto-pubblico-locale-nel-comune-di-milano-in-formato-gtfs",
+            licence="Creative Commons Attribution (CC BY)",
+            licence_url="https://opendefinition.org/licenses/cc-by/",
+            attribution="Comune di Milano - AMAT, GTFS del trasporto pubblico locale (CC BY).",
+            filename="milano_atm.zip",
+            url=_ckan_resource_url(
+                "https://dati.comune.milano.it",
+                "ds929-orari-del-trasporto-pubblico-locale-nel-comune-di-milano-in-formato-gtfs",
+                "GTFS",
+            ),
+            coverage="ATM metro, tram, bus and trolleybus in Milan and nearby municipalities",
+        ),
+        DataSource(
+            key="lombardia_trenord",
+            title="Orario Ferroviario Regionale, GTFS",
+            publisher="Trenord, through Regione Lombardia open data",
+            page="https://www.dati.lombardia.it/d/3z4k-mxz9",
+            licence=CC_BY_4[0],
+            licence_url=CC_BY_4[1],
+            attribution="Trenord, Orario Ferroviario Regionale (Regione Lombardia open data, CC BY 4.0).",
+            filename="lombardia_trenord.zip",
+            url="https://www.dati.lombardia.it/download/3z4k-mxz9/application%2Fzip",
+            coverage="Trenord regional and suburban trains (S lines) and Malpensa Express",
+        ),
+        DataSource(
+            key="tfl_ptal_2015",
+            title="Public Transport Accessibility Levels, 2015 grid values",
+            publisher="Transport for London, through the London Datastore",
+            page="https://data.london.gov.uk/dataset/public-transport-accessibility-levels",
+            licence=OGL_V2[0],
+            licence_url=OGL_V2[1],
+            attribution="Transport for London, PTAL 2015 (London Datastore, Open Government Licence v2.0).",
+            filename="tfl_ptal_2015_grid.zip",
+            url="https://data.london.gov.uk/download/24rz6/514d2847-94a8-4b9d-8a70-fdded01719a0/2015%20%20PTALs%20Grid%20Values.zip",
+            coverage="Access index and PTAL band every 100 m over Greater London",
+        ),
+        DataSource(
+            key="naptan",
+            title="National Public Transport Access Nodes (NaPTAN), stops",
+            publisher="Department for Transport",
+            page="https://beta-naptan.dft.gov.uk/",
+            licence=OGL_V3[0],
+            licence_url=OGL_V3[1],
+            attribution="Contains public sector information licensed under the Open Government Licence v3.0 (Department for Transport, NaPTAN).",
+            filename="naptan_stops.csv",
+            url="https://naptan.api.dft.gov.uk/v1/access-nodes?dataFormat=csv",
+            coverage="Every bus stop, rail station, tram and metro stop in Great Britain, with "
+            "coordinates; rail stations are keyed by TIPLOC (ATCO code 9100<TIPLOC>)",
+        ),
+    ]
+}
+
+
+def data_dir(folder: str | os.PathLike | None = None) -> Path:
+    """The folder for downloads: ``folder``, else ``$GTFS_ACCESS_DATA``, else ``./data``."""
+    path = Path(folder or os.environ.get("GTFS_ACCESS_DATA") or "data")
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def fetch(
+    source: str | DataSource,
+    folder: str | os.PathLike | None = None,
+    *,
+    refresh: bool = False,
+    max_age_days: float | None = None,
+) -> Path:
+    """Download a source into ``folder`` (see ``data_dir``) and return the file's path.
+
+    A file already there is reused, unless ``refresh`` is true or it is older than
+    ``max_age_days``. Next to the file goes ``<file>.source.json``, with the URL, the
+    publisher, the licence, the attribution and the download time.
+    """
+    if isinstance(source, str):
+        try:
+            source = SOURCES[source]
+        except KeyError:
+            raise KeyError(f"unknown source {source!r}; known: {', '.join(SOURCES)}") from None
+    path = data_dir(folder) / source.filename
+    meta = path.with_name(path.name + ".source.json")
+    if path.exists() and not refresh:
+        age_days = (dt.datetime.now().timestamp() - path.stat().st_mtime) / 86400
+        if max_age_days is None or age_days <= max_age_days:
+            return path
+
+    url = source.download_url()
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(request, timeout=600) as response:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, suffix=".part") as tmp:
+            shutil.copyfileobj(response, tmp, length=1 << 20)
+    Path(tmp.name).replace(path)
+    record = {
+        **source.record(),
+        "url": url,
+        "downloaded": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+    }
+    meta.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def sources_table(keys: list[str] | None = None) -> pd.DataFrame:
+    """The sources, with their publisher, licence and attribution, as a table."""
+    chosen = [SOURCES[key] for key in keys] if keys is not None else list(SOURCES.values())
+    return pd.DataFrame([source.record() for source in chosen]).set_index("key")
