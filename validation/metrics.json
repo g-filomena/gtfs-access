@@ -1,0 +1,28 @@
+{
+  "comparable_cells": {
+    "cells": 90184,
+    "pearson_ai": 0.85,
+    "spearman_ai": 0.843,
+    "mean_ai_tfl": 4.77,
+    "mean_ai_ours": 4.2,
+    "median_abs_diff_ai": 0.71,
+    "band_exact": 0.618,
+    "band_within_one": 0.902,
+    "band_ours_lower": 0.228,
+    "band_ours_higher": 0.154
+  },
+  "all_cells": {
+    "cells": 159451,
+    "pearson_ai": 0.822,
+    "spearman_ai": 0.832,
+    "mean_ai_tfl": 8.65,
+    "mean_ai_ours": 5.86,
+    "median_abs_diff_ai": 1.64,
+    "band_exact": 0.49,
+    "band_within_one": 0.818,
+    "band_ours_lower": 0.383,
+    "band_ours_higher": 0.127
+  },
+  "excluded_near_rail": 69214,
+  "seconds": 103
+}
