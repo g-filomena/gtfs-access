@@ -173,3 +173,99 @@ def test_multiplex_links_stops_only_within_max_distance():
     assert (edges_all["layer"] == "inter_layer").sum() == 3
     with pytest.raises(ValueError):
         build_multiplex(ped_nodes, ped_edges, routes, max_link_distance=0)
+
+
+def _bus_line_and_street():
+    """A street 0-1-2-3 along y = 0 (100 m edges) and bus L1 above it, with stops at x 0 and 300."""
+    crs = "EPSG:3003"
+    ped_nodes = gpd.GeoDataFrame(
+        {"nodeID": [0, 1, 2, 3]}, geometry=[Point(x, 0) for x in (0, 100, 200, 300)], crs=crs
+    )
+    ped_edges = gpd.GeoDataFrame(
+        {"u": [0, 1, 2], "v": [1, 2, 3]},
+        geometry=[LineString([(x, 0), (x + 100, 0)]) for x in (0, 100, 200)],
+        crs=crs,
+    )
+    # the shape has vertices every 50 m; the bus stops only at its two ends
+    routes = gpd.GeoDataFrame(
+        {
+            "route_id": ["L1", "L1"],
+            "direction_id": ["0", "1"],
+            "route_type": [3, 3],
+            "freq": [6.0, 3.0],
+            "duration": [3.0, 3.0],
+        },
+        geometry=[
+            LineString([(x, 10) for x in range(0, 301, 50)]),
+            LineString([(x, 10) for x in range(300, -1, -50)]),
+        ],
+        crs=crs,
+    )
+    stops = gpd.GeoDataFrame(
+        {
+            "stop_id": ["A", "B", "A", "B", "C"],
+            "route_id": ["L1", "L1", "L1", "L1", "L1"],
+            "direction_id": [0, 0, 1, 1, 0],
+            "freq": [6.0, 6.0, 3.0, 3.0, 6.0],
+        },
+        geometry=[Point(0, 15), Point(300, 15), Point(0, 15), Point(300, 15), Point(150, 200)],
+        crs=crs,
+    )
+    return ped_nodes, ped_edges, routes, stops
+
+
+def test_split_routes_at_stops():
+    from gtfs_access import split_routes_at_stops
+
+    _, _, routes, stops = _bus_line_and_street()
+    segments = split_routes_at_stops(routes, stops)
+    # one segment per direction, A-B and B-A; C is 190 m from the line
+    assert segments[["from_stop", "to_stop"]].values.tolist() == [["A", "B"], ["B", "A"]]
+    assert segments["length"].tolist() == pytest.approx([300, 300])
+    assert segments["time"].tolist() == pytest.approx([3, 3])
+    # without stops, one segment per pair of vertices
+    assert len(split_routes_at_stops(routes)) == 12
+
+
+def test_multiplex_waits_once_per_ride():
+    from gtfs_access import build_multiplex, travel_times
+
+    ped_nodes, ped_edges, routes, stops = _bus_line_and_street()
+    nodes, edges = build_multiplex(
+        ped_nodes, ped_edges, routes.iloc[:1], stops_gdf=stops, walking_speed=600
+    )
+    # the bus layer has the two stops only, boarding and alighting there
+    assert (nodes["layer"] == "bus").sum() == 2
+    links = edges.loc[edges["layer"] == "inter_layer"]
+    assert links["waitTime"].tolist() == pytest.approx([2.5, 2.5])  # half of 0.5 * 60 / 6 each
+    assert edges.loc[edges["layer"] == "bus", "waitTime"].tolist() == [0]
+
+    ped = nodes.loc[nodes["layer"] == "ped"].set_index("nodeID")["m_nodeID"]
+    times = travel_times(nodes, edges, [ped[0]]).set_index("m_nodeID")["time"]
+    # walk 10 m to the stop (1 min), wait 5 (half on each link), ride 3, walk 10 m: 10 min,
+    # against 30 min on foot
+    assert times[ped[3]] == pytest.approx(1 + 2.5 + 3 + 2.5 + 1)
+
+
+def test_multiplex_route_change_waits_again():
+    from gtfs_access import build_multiplex
+
+    ped_nodes, ped_edges, routes, stops = _bus_line_and_street()
+    nodes, edges = build_multiplex(ped_nodes, ped_edges, routes, stops_gdf=stops)
+    # each direction has its own stop nodes, linked to the street, so changing waits again
+    bus = nodes.loc[nodes["layer"] == "bus"]
+    assert len(bus) == 4
+    assert sorted(bus["stop_id"]) == ["A", "A", "B", "B"]
+    links = edges.loc[edges["layer"] == "inter_layer"]
+    assert sorted(links["waitTime"]) == pytest.approx([2.5, 2.5, 5, 5])
+
+
+def test_split_routes_matches_stops_without_direction():
+    from gtfs_access import split_routes_at_stops
+
+    _, _, routes, stops = _bus_line_and_street()
+    # feeds without direction_id, combined with feeds that have it, leave it missing
+    routes = routes.iloc[:1].assign(direction_id=[None])
+    stops = stops.assign(direction_id=pd.array([pd.NA] * len(stops), dtype="Int64"))
+    segments = split_routes_at_stops(routes, stops.iloc[:2])
+    assert segments[["from_stop", "to_stop"]].values.tolist() == [["A", "B"]]
