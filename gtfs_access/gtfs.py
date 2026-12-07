@@ -635,7 +635,8 @@ def split_routes_at_stops(
     ``to_stop``, ``route_length``, ``length`` and, when the route has a ``duration``,
     ``time``: minutes, the duration prorated by length between the first and last stops.
     The ``duration`` of :func:`load_feeds` covers the stops in its study area and time
-    window, so ``stops_gdf`` should come from the same call.
+    window, so ``stops_gdf`` should come from the same call. GTFS times are in whole
+    minutes: a duration of 0 counts as half a minute.
     """
     if routes_gdf.empty:
         return routes_gdf.copy()
@@ -669,7 +670,8 @@ def split_routes_at_stops(
             new_row["geometry"] = substring(line, start, end)
             new_row["length"] = end - start
             if has_duration:
-                new_row["time"] = (end - start) * float(row["duration"]) / span
+                duration = max(float(row["duration"]), 0.5)  # 0: under a minute
+                new_row["time"] = (end - start) * duration / span
             rows.append(new_row)
             seq += 1
     if not rows:

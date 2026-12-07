@@ -11,7 +11,9 @@
   could board anywhere along them. `build_multiplex(stops_gdf=...)` and
   `split_routes_at_stops(routes, stops)` split them at their stops.
 - Fixed: ride times spread a trip's duration over the whole shape, rather than between the
-  first and last stops it covers.
+  first and last stops it covers. A duration of 0 (GTFS times are in whole minutes) counts
+  as half a minute.
+- Fixed: `multiplex_centrality(backend="igraph")` failed on edges costing zero.
 - Each route has its own stop nodes: changing route means walking to its stop and waiting.
 - `add_waiting_times` drops `one_direction`.
 
