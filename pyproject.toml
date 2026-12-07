@@ -41,7 +41,7 @@ igraph = ["igraph>=0.10"]
 Source = "https://github.com/g-filomena/gtfs-access"
 
 [tool.setuptools.packages.find]
-where = ["src"]
+include = ["gtfs_access*"]
 
 [tool.ruff]
 line-length = 100

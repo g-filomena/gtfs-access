@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Packaging
+
+- Flat layout: the package is in `gtfs_access/` at the top of the repository, as in
+  cityImage.
+
 ## 0.5.0
 
 The API was renamed for consistency. The old names are gone, with no aliases.
