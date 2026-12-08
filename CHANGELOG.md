@@ -1,6 +1,54 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
+
+### Data
+
+- New: `fetch` downloads open feeds once (`SOURCES`: the Bus Open Data Service by region,
+  ATM Milan, Trenord, National Rail through Transitland, NaPTAN, the ONS combined
+  authorities, TfL's 2015 PTAL grid) and
+  records next to each file its URL, publisher, licence and attribution. `sources_table`
+  lists them. A source that needs a free API key reads it from an environment variable
+  (`TRANSITLAND_API_KEY` for `uk_rail`) and never writes it to disk.
+- New: `walk_network`, `osm_boundary` and `osm_stations` get walking networks, boundaries and
+  stations from OpenStreetMap through OSMnx (`pip install gtfs-access[osm]`), retrying on
+  other Overpass servers when one is busy, with a GeoPackage cache. `osm_boundary` takes a
+  list of places too. `walk_network` keeps every part of the network (`retain_all=True`):
+  OSMnx's default keeps only the largest connected one, and drops, say, the Wirral, which
+  walking does not join to Liverpool.
+- New: `common_service_date` picks a weekday on which several feeds all run their full
+  service, from their calendars: feeds cover a few weeks or months, and a fixed date falls
+  outside them sooner or later. The notebooks and the LCR example use it.
+- New: `read_feed(shapes=False)` leaves out `shapes.txt`, often the largest table (9 million
+  points in the national rail feed); `load_feeds(use_shapes=False)` uses it.
+- New: `cif_to_gtfs` turns the National Rail timetable (CIF) into GTFS for given dates,
+  with short-term cancellations and overlays, and the stations placed by NaPTAN
+  (`rail_stations_from_naptan`). Experimental: tested on synthetic timetables only.
+- Fixed: in feeds converted from the National Rail timetable, a train with a short-term
+  overlay ran twice on the overlay's dates, as its permanent schedule too (1,536 of 23,144
+  trains on 9 December 2026 in the Transitland feed). With a `date`, the permanent schedule
+  is dropped when trip IDs follow the CIF pattern (`CIF_TRIP_ID`).
+- Fixed: shapes far from a feed's stops lost their routes from the multiplex network. When
+  their degrees were converted as if they were metres of a projected system, as in the
+  current ATM feed (Monte Mario, EPSG:3003, putting Milan near 0°N 4°W), the conversion is
+  undone; otherwise they are ignored with a warning and their trips drawn from stop to stop.
+- Fixed: the frequency of a route counted every trip with a stop in the time window,
+  including those that started long before it or ended soon after, and overstated it by
+  (window + trip duration) / window: ATM's circle lines 90 and 91, every 4 minutes, had 27
+  and 29 trips per hour. It is now the median, over the route's stops, of the trips passing
+  each in the window. This changes `route_frequency_on` and the expected waits of
+  `build_multiplex`, not PTAL, which counts the trips at each stop.
+- Fixed: a trip cut by the time window (starting before it or ending after it) or by the
+  study area counted only the part of its run inside them. Drawn from its shape, it was
+  too fast, its duration spread over the whole shape; drawn from stop to stop, it became a
+  route variant of its own, with a low frequency and a long expected wait. It now joins
+  the whole pattern of its route, direction and shape that contains it, whose trips give
+  the duration.
+
+### Maps
+
+- New: `plot_ptal_surface` and `plot_isochrones` draw grid values as smoothed surfaces with
+  filled contours, in the PTAL bands or in minutes; `plot_surface` is the general case.
 
 ### Multiplex
 

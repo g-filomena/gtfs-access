@@ -9,6 +9,48 @@ GeoPandas, graph algorithms to SciPy, NetworkX and, optionally, igraph.
 
 .. currentmodule:: gtfs_access
 
+Data sources
+------------
+
+Open feeds, with their publisher and licence
+(``SOURCES``, ``BODS_REGIONS``). ``fetch`` keeps each download with a ``.source.json``
+recording where it came from and under which licence. The National Rail GTFS (``uk_rail``)
+needs a free Transitland API key in the ``TRANSITLAND_API_KEY`` environment variable.
+
+.. autosummary::
+   :toctree: api/
+
+   fetch
+   sources_table
+   data_dir
+   bods_source
+   DataSource
+
+OpenStreetMap
+-------------
+
+Walking networks and boundaries through OSMnx (``pip install gtfs-access[osm]``). Results
+made from OpenStreetMap must credit its contributors: ``OSM_ATTRIBUTION``.
+
+.. autosummary::
+   :toctree: api/
+
+   walk_network
+   osm_boundary
+   osm_stations
+
+National Rail timetables
+------------------------
+
+The National Rail timetable (CIF, from Network Rail Open Data or the National Rail Data Portal) as GTFS, with the stations
+placed by NaPTAN.
+
+.. autosummary::
+   :toctree: api/
+
+   cif_to_gtfs
+   rail_stations_from_naptan
+
 GTFS feeds
 ----------
 
@@ -25,6 +67,7 @@ routes and stops with their frequency. ``PTAL_AM_PEAK`` is TfL's AM peak window,
    services_for_weekday
    services_on_date
    busiest_service_date
+   common_service_date
    filter_trips_by_services
    filter_stop_times_by_window
    drop_one_stop_trips
@@ -67,6 +110,19 @@ Grids
    create_hex_grid
    assign_values_to_grid_cells
    fill_grid_from_nearest
+
+Maps
+----
+
+Grid values as smoothed surfaces with filled contours: the PTAL access index in its bands
+(``PTAL_LEVELS``) and travel times as isochrones (``ISOCHRONE_LEVELS``).
+
+.. autosummary::
+   :toctree: api/
+
+   plot_ptal_surface
+   plot_isochrones
+   plot_surface
 
 Service supply and corridors
 ----------------------------

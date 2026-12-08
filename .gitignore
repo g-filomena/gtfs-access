@@ -10,6 +10,10 @@ build/
 dist/
 .eggs/
 
+# downloads and outputs: everything in data/ but its README
+data/*
+!data/README.md
+
 # notebooks/cache/data outputs
 .ipynb_checkpoints/
 cache/
@@ -37,3 +41,4 @@ docs/api/
 Thumbs.db
 .vscode/
 .idea/
+validation/ptal_london_cells.csv

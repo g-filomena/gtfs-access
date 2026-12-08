@@ -2,7 +2,7 @@
 
 Inputs, in ``DATA`` (see ``validation/README.md`` for where each comes from):
 
-* ``2015  PTALs Grid Values 280515.xlsx`` (or ``ptal2015_grid.csv``): TfL's 2015 PTAL grid,
+* TfL's 2015 PTAL grid, downloaded by ``fetch("tfl_ptal_2015")`` and cached as ``ptal2015_grid.csv``,
   one point every 100 m with its access index (``AI2015``) and band (``PTAL2015``);
 * ``london_walk.gpkg``: the OpenStreetMap walk network of Greater London (layers ``nodes``,
   ``edges``, EPSG:27700);
@@ -22,16 +22,18 @@ from __future__ import annotations
 import json
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 import geopandas as gpd
 import pandas as pd
 
-from gtfs_access import compute_ptal
+from gtfs_access import compute_ptal, fetch
 
 BANDS = ["0", "1a", "1b", "2", "3", "4", "5", "6a", "6b"]
-# Underground stations opened after 2015: TfL's 2015 grid cannot count them.
-OPENED_AFTER_2015 = ("Battersea Power Station", "Nine Elms")
+# Stations opened after 2015: TfL's 2015 grid cannot count them.
+OPENED_AFTER_2015 = ("Battersea Power Station", "Nine Elms", "Barking Riverside")
+NEW_ELIZABETH_LINE = ("Canary Wharf", "Custom House", "Woolwich")
 
 
 def load_tfl_grid(data: Path) -> gpd.GeoDataFrame:
@@ -39,7 +41,9 @@ def load_tfl_grid(data: Path) -> gpd.GeoDataFrame:
     if csv.exists():
         grid = pd.read_csv(csv, dtype={"PTAL2015": str})
     else:
-        grid = pd.read_excel(data / "2015  PTALs Grid Values 280515.xlsx", dtype={"PTAL2015": str})
+        with zipfile.ZipFile(fetch("tfl_ptal_2015", data)) as archive:
+            (xlsx,) = [name for name in archive.namelist() if name.endswith(".xlsx")]
+            grid = pd.read_excel(archive.open(xlsx), dtype={"PTAL2015": str})
         grid.to_csv(csv, index=False)
     return gpd.GeoDataFrame(grid, geometry=gpd.points_from_xy(grid["X"], grid["Y"]), crs=27700)
 
@@ -104,12 +108,21 @@ def main(data: Path, output: Path) -> None:
     scored = compute_ptal(nodes, edges, grid, stops, diagnostics=True)
     print(f"PTAL computed in {time.time() - start:.0f} s", flush=True)
 
-    # Cells whose TfL PTAL may include services the feed lacks: mainline rail within 960 m
-    # (straight line, so at least as far on foot), or Underground stations opened after 2015.
-    rail = rail_stations(data)
+    # Cells whose TfL PTAL may differ in what it counts: stations opened after 2015 within
+    # 960 m (straight line, so at least as far on foot), and, without the National Rail
+    # timetable, mainline stations.
     stations = gpd.read_file(data / "london_stations.gpkg")
-    new = stations.loc[stations["name"].isin(OPENED_AFTER_2015)]
-    near_rail = scored.geometry.distance(rail.geometry.union_all()) <= 960
+    network = stations["network"].fillna("")
+    new = stations.loc[
+        stations["name"].isin(OPENED_AFTER_2015)
+        | (network.str.contains("Elizabeth") & stations["name"].isin(NEW_ELIZABETH_LINE))
+    ]
+    with_rail = pd.to_numeric(stops["route_type"]).eq(2).any()
+    if with_rail:
+        near_rail = pd.Series(False, index=scored.index)
+    else:
+        rail = rail_stations(data)
+        near_rail = scored.geometry.distance(rail.geometry.union_all()) <= 960
     near_new = scored.geometry.distance(new.geometry.union_all()) <= 960 if len(new) else False
     scored["comparable"] = ~(near_rail | near_new)
 

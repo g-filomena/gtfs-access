@@ -7,12 +7,12 @@ London. TfL publishes one point every 100 m, about 160,000 points.
 
 | File | Source |
 | --- | --- |
-| `2015  PTALs Grid Values 280515.xlsx` | London Datastore, *Public Transport Accessibility Levels* (TfL, 2015): AI and PTAL of each 100 m grid point |
-| `bods_london.zip` | Bus Open Data Service, GTFS timetables for the London region. It covers London buses, the Underground, the DLR and Tramlink. |
-| `london_walk.gpkg`, `london_stations.gpkg` | OpenStreetMap, through OSMnx (`london_osm.py`) |
+| `tfl_ptal_2015_grid.zip` | London Datastore, *Public Transport Accessibility Levels* (TfL, 2015, OGL v2): AI and PTAL of each 100 m grid point; `fetch("tfl_ptal_2015")` |
+| `bods_london.zip` | Bus Open Data Service (DfT, OGL v3), GTFS timetables for the London region. It covers London buses, the Underground, the DLR and Tramlink; `fetch("bods_london")` |
+| `london_walk.gpkg`, `london_stations.gpkg` | OpenStreetMap (ODbL), through `walk_network` and `osm_stations` (`london_osm.py`) |
 
-The BODS feed has no National Rail, Overground or Elizabeth line services, and TfL's
-open GTFS needs an API key.
+The BODS feed has no National Rail, Overground or Elizabeth line services; they are in the
+National Rail timetable, which `cif_to_gtfs` converts to GTFS.
 
 To compare like with like, the main comparison leaves out the grid points that might have
 access to services the feed does not carry:
@@ -25,6 +25,13 @@ TfL leaves out coaches, river buses and the cable car, so the comparison does to
 counts as Underground, as in TfL's method.
 
 ## Run
+
+The notebook `docs/notebooks/london_validation.ipynb` runs the whole comparison, downloading
+what it needs into `data/london/`; with a Transitland API key in `TRANSITLAND_API_KEY` (for
+the `uk_rail` GTFS), or the National Rail timetable in CIF in
+`data/london/national_rail_cif.zip`, it also counts National Rail, the
+Overground and the Elizabeth line, and compares every point. The scripts do the same in
+steps:
 
 ```bash
 python validation/london_osm.py DATA            # walk network and stations (OSMnx)
@@ -40,38 +47,35 @@ The last step writes three files:
 
 ## Results
 
-Feed date: Wednesday 9 December 2026, AM peak 08:15-09:15. The full grid runs in about
-100 s on a laptop.
+Timetables of Wednesday 9 December 2026, AM peak 08:15-09:15: BODS for buses, the
+Underground, the DLR and Tramlink, and the National Rail GTFS (with the Overground and the
+Elizabeth line). The comparison leaves out the 1,619 points near stations opened since 2015.
 
-| | Comparable points | All points |
+| | Compared points | All points |
 | --- | ---: | ---: |
-| Points | 90,184 | 159,451 |
-| Pearson r, AI | 0.85 | 0.82 |
-| Spearman ρ, AI | 0.84 | 0.83 |
-| Mean AI, TfL / ours | 4.77 / 4.20 | 8.65 / 5.86 |
-| Median absolute AI difference | 0.71 | 1.64 |
-| Same PTAL band | 62% | 49% |
-| Band within one | 90% | 82% |
-| Our band lower / higher | 23% / 15% | 38% / 13% |
+| Points | 157,832 | 159,451 |
+| Pearson r, AI | 0.88 | 0.88 |
+| Spearman ρ, AI | 0.86 | 0.86 |
+| Mean AI, TfL / ours | 8.60 / 6.65 | 8.65 / 6.71 |
+| Median absolute AI difference | 1.38 | 1.39 |
+| Same PTAL band | 54% | 54% |
+| Band within one | 87% | 86% |
+| Our band lower / higher | 32% / 14% | 32% / 14% |
 
-Taking all points understates the agreement, since the feed has no mainline rail.
-
-On the comparable points, the gap depends on how much access a point has:
+The gap depends on how much access a point has:
 
 | TfL AI | Points | Ours / TfL |
 | --- | ---: | ---: |
-| 0-2.5 | 12,116 | 1.08 |
-| 2.5-5 | 21,211 | 1.01 |
-| 5-10 | 18,725 | 0.90 |
-| 10-15 | 6,848 | 0.78 |
-| 15-25 | 3,988 | 0.73 |
-| 25-40 | 1,094 | 0.64 |
-| over 40 | 152 | 0.53 |
+| 0-2.5 | 15,930 | 1.13 |
+| 2.5-5 | 30,342 | 1.02 |
+| 5-10 | 36,163 | 0.88 |
+| 10-15 | 18,859 | 0.79 |
+| 15-25 | 15,613 | 0.72 |
+| 25-40 | 6,067 | 0.67 |
+| over 40 | 3,657 | 0.54 |
 
-Points served only by bus (52,279) match closely. Ours over TfL is 0.90 on these points,
-and the median difference is 0. With the Underground, the DLR or trams in reach, ours is
-lower: 10.7 against 13.7 on average. The confusion matrix is in
-`confusion_comparable.csv`.
+Where access is low or middling, most of London, the two agree; where it is high, in
+central London and around the big stations, ours is lower.
 
 ## Why the two differ
 
@@ -87,3 +91,5 @@ lower: 10.7 against 13.7 on average. The confusion matrix is in
   This fits the gap growing with the AI.
 - **Service access points.** TfL merges nearby stops into one access point and takes the
   frequency at that access point. Here each GTFS stop is an access point.
+- **The Elizabeth line.** Its core, through central London, opened in 2022; the 2015 grid
+  cannot count it.

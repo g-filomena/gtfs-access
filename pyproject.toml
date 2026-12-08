@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gtfs-access"
-version = "0.5.0"
+version = "0.6.0"
 description = "Public transport accessibility from GTFS: TfL PTAL, service supply and multiplex networks, as GeoDataFrames."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -33,6 +33,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7", "ruff>=0.4", "build", "twine"]
+osm = ["osmnx>=2.0"]
 validation = ["openpyxl", "osmnx>=2.0"]
 examples = ["jupyter>=1.0", "nbformat>=5.9"]
 igraph = ["igraph>=0.10"]
