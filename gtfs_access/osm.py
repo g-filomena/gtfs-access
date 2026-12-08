@@ -236,3 +236,46 @@ def osm_stations(
             stations.to_file(cache, driver="GPKG")
     stations.attrs["attribution"] = OSM_ATTRIBUTION
     return stations
+
+
+def osm_features(
+    area,
+    tags: dict,
+    crs=None,
+    *,
+    keep: tuple[str, ...] = ("name",),
+    buffer: float = 0.0,
+    cache: str | os.PathLike | None = None,
+    cache_folder: str | os.PathLike | None = None,
+    attempts: int = 5,
+) -> gpd.GeoDataFrame:
+    """Features of OpenStreetMap as points: destinations for accessibility measures.
+
+    ``tags`` select them as in OSMnx, e.g. ``{"amenity": ["school", "hospital"]}`` or
+    ``{"shop": True}``. Buildings and areas become a point inside them. The result keeps
+    the columns of ``tags`` and ``keep``. ``area``, ``buffer``, ``cache`` and
+    ``attempts`` work as in ``walk_network``.
+    """
+    if cache is not None and Path(cache).exists():
+        features = gpd.read_file(cache)
+    else:
+        ox = _osmnx(cache_folder)
+        polygon = _polygon(area, buffer, crs)
+        found = _with_retries(ox, lambda: ox.features_from_polygon(polygon, tags=tags), attempts)
+        found = found.reset_index()
+        columns = [c for c in dict.fromkeys([*tags, *keep]) if c in found.columns]
+        features = gpd.GeoDataFrame(
+            found[columns].astype(object).where(found[columns].notna(), None),
+            geometry=found.geometry.representative_point(),
+            crs=found.crs,
+        )
+        features = (
+            features.to_crs(crs)
+            if crs is not None
+            else features.to_crs(features.estimate_utm_crs())
+        )
+        if cache is not None:
+            Path(cache).parent.mkdir(parents=True, exist_ok=True)
+            features.to_file(cache, driver="GPKG")
+    features.attrs["attribution"] = OSM_ATTRIBUTION
+    return features

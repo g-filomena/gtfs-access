@@ -134,23 +134,64 @@ def gdfs_to_multigraph(
     nodes, edges = reset_index_graph_gdfs(nodes_gdf, edges_gdf, node_id=node_id)
     edges = _with_endpoints(nodes, edges, node_id=node_id)
     graph = nx.MultiGraph()
-
-    for _, row in nodes.iterrows():
-        attrs = {
-            col: row[col]
-            for col in nodes.columns
-            if col != node_id and not isinstance(row[col], list) and pd.notna(row[col])
-        }
-        graph.add_node(row[node_id], **attrs)
-
-    for _, row in edges.iterrows():
-        attrs = {
-            col: row[col]
-            for col in edges.columns
-            if col not in {"u", "v"} and (isinstance(row[col], list) or pd.notna(row[col]))
-        }
-        graph.add_edge(row["u"], row["v"], **attrs)
+    graph.add_nodes_from(
+        (
+            record[node_id],
+            {
+                key: value
+                for key, value in record.items()
+                if key != node_id and not isinstance(value, list) and _present(value)
+            },
+        )
+        for record in nodes.to_dict("records")
+    )
+    graph.add_edges_from(
+        (
+            record["u"],
+            record["v"],
+            {
+                key: value
+                for key, value in record.items()
+                if key not in {"u", "v"} and _present(value)
+            },
+        )
+        for record in edges.to_dict("records")
+    )
     return graph
+
+
+def _present(value) -> bool:
+    """Not missing: lists and geometries count as present."""
+    if isinstance(value, (list, tuple, dict)) or hasattr(value, "geom_type"):
+        return True
+    return not pd.isna(value)
+
+
+def _distance_matrix(u, v, weights, one_way, n: int, *, reverse: bool = False):
+    """Sparse matrix of edge weights, and whether it is directed.
+
+    Parallel edges would add up in the matrix, so the shortest is kept per pair; zero
+    weights would vanish from it, so they become 1e-9.
+    """
+    from scipy.sparse import coo_matrix
+
+    u, v, weights, one_way = (np.asarray(a) for a in (u, v, weights, one_way))
+    valid = (u >= 0) & (v >= 0) & ~np.isnan(weights)
+    u, v, weights, one_way = u[valid], v[valid], weights[valid], one_way[valid]
+    directed = bool(one_way.any())
+    if directed:
+        if reverse:
+            u, v = v, u
+        two_way = ~one_way
+        a = np.concatenate([u, v[two_way]])
+        b = np.concatenate([v, u[two_way]])
+        w = np.concatenate([weights, weights[two_way]])
+    else:
+        a, b, w = np.minimum(u, v), np.maximum(u, v), weights
+    pairs = pd.DataFrame({"a": a, "b": b, "w": w}).groupby(["a", "b"], as_index=False)["w"].min()
+    pairs["w"] = pairs["w"].clip(lower=1e-9)
+    matrix = coo_matrix((pairs["w"], (pairs["a"], pairs["b"])), shape=(n, n)).tocsr()
+    return matrix, directed
 
 
 def network_distances(
@@ -163,11 +204,15 @@ def network_distances(
     node_id: str = "nodeID",
     weight: str | None = None,
     batch_size: int = 64,
+    oneway: str | None = "oneway",
+    reverse: bool = False,
 ) -> pd.DataFrame:
     """Shortest network distances from each source node to the nodes within ``cutoff``.
 
-    The network is undirected; ``weight`` is an edge column (the geometry length if ``None``).
-    Computed with SciPy's Dijkstra, ``batch_size`` sources at a time.
+    Edges run both ways, except those marked true in the ``oneway`` column (as the rides of
+    :func:`build_multiplex`), which run from ``u`` to ``v`` only. With ``reverse``, the
+    distances are those *to* the sources. ``weight`` is an edge column (the geometry length
+    if ``None``). Computed with SciPy's Dijkstra, ``batch_size`` sources at a time.
 
     Returns
     -------
@@ -175,7 +220,6 @@ def network_distances(
         ``source``, ``target`` (node IDs) and ``distance``, for every target reached within
         ``cutoff`` (only those in ``targets``, if given).
     """
-    from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import dijkstra
 
     ids = pd.Index(nodes_gdf[node_id].to_numpy())
@@ -183,17 +227,19 @@ def network_distances(
         raise ValueError(f"{node_id!r} must be unique")
     edges = _with_endpoints(nodes_gdf, edges_gdf, node_id=node_id)
     lengths = edges.geometry.length if weight is None else edges[weight].astype(float)
-    u = ids.get_indexer(edges["u"])
-    v = ids.get_indexer(edges["v"])
-    valid = (u >= 0) & (v >= 0)
-    n = len(ids)
-    # Parallel edges: the sparse matrix would sum their lengths, so keep the shortest per pair.
-    pairs = pd.DataFrame(
-        {"a": np.minimum(u, v)[valid], "b": np.maximum(u, v)[valid], "w": lengths.to_numpy()[valid]}
+    one_way = (
+        edges[oneway].fillna(False).astype(bool).to_numpy()
+        if oneway is not None and oneway in edges
+        else np.zeros(len(edges), dtype=bool)
     )
-    pairs = pairs.groupby(["a", "b"], as_index=False)["w"].min()
-    pairs["w"] = pairs["w"].clip(lower=1e-9)  # zero-length edges would vanish from the matrix
-    matrix = coo_matrix((pairs["w"], (pairs["a"], pairs["b"])), shape=(n, n)).tocsr()
+    matrix, directed = _distance_matrix(
+        ids.get_indexer(edges["u"]),
+        ids.get_indexer(edges["v"]),
+        lengths.to_numpy(dtype=float),
+        one_way,
+        len(ids),
+        reverse=reverse,
+    )
 
     source_positions = ids.get_indexer(pd.Index(pd.unique(np.asarray(sources))))
     if (source_positions < 0).any():
@@ -207,7 +253,7 @@ def network_distances(
     frames = []
     for start in range(0, len(source_positions), batch_size):
         batch = source_positions[start : start + batch_size]
-        distances = dijkstra(matrix, directed=False, indices=batch, limit=cutoff)
+        distances = dijkstra(matrix, directed=directed, indices=batch, limit=cutoff)
         if target_positions is not None:
             distances = distances[:, target_positions]
         rows, cols = np.nonzero(np.isfinite(distances))

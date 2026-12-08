@@ -6,10 +6,11 @@ Worked examples from open data that the notebooks download themselves, with the 
 analysis taken from the timetables:
 
 - **PTAL** for the Comune di Milano: the access surface, access by mode, morning and evening;
-- **Service supply and corridors** in Milan: departures per stop, headways, speeds and the
-  frequency on each street;
+- **Service supply and corridors** in Milan: departures per stop, the trips through the day,
+  headways, speeds and the frequency on each street;
 - **Multiplex networks** of central Milan: isochrones with and without the metro, the time
-  public transport saves, centrality and the effect of removing each mode;
+  public transport saves, the schools each place reaches and how evenly, centrality and the
+  effect of removing each mode;
 - **Validation: London**: ``compute_ptal`` against TfL's PTAL grid, with buses, the
   Underground and National Rail.
 

@@ -11,6 +11,8 @@ import json
 import os
 import shutil
 import tempfile
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
@@ -236,18 +238,48 @@ def data_dir(folder: str | os.PathLike | None = None) -> Path:
     return path
 
 
+def _retryable(error: Exception) -> bool:
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code == 429 or error.code >= 500
+    return isinstance(error, (urllib.error.URLError, TimeoutError, ConnectionError))
+
+
+def _download(url: str, path: Path, *, attempts: int = 3, wait: float = 10.0) -> None:
+    """Download ``url`` to ``path`` through a temporary file, retrying transient failures."""
+    for attempt in range(max(1, attempts)):
+        tmp = None
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(request, timeout=600) as response:
+                with tempfile.NamedTemporaryFile(
+                    dir=path.parent, delete=False, suffix=".part"
+                ) as tmp:
+                    shutil.copyfileobj(response, tmp, length=1 << 20)
+            Path(tmp.name).replace(path)
+            return
+        except Exception as error:
+            if tmp is not None:
+                Path(tmp.name).unlink(missing_ok=True)
+            if attempt == attempts - 1 or not _retryable(error):
+                raise
+            time.sleep(wait * 2**attempt)
+
+
 def fetch(
     source: str | DataSource,
     folder: str | os.PathLike | None = None,
     *,
     refresh: bool = False,
     max_age_days: float | None = None,
+    attempts: int = 3,
 ) -> Path:
     """Download a source into ``folder`` (see ``data_dir``) and return the file's path.
 
     A file already there is reused, unless ``refresh`` is true or it is older than
     ``max_age_days``. Next to the file goes ``<file>.source.json``, with the URL, the
-    publisher, the licence, the attribution and the download time.
+    publisher, the licence, the attribution and the download time. A download that fails
+    on the network or the server's side (5xx, 429) is tried again ``attempts`` times in
+    all, waiting longer each time; the file is replaced only once a download completes.
     """
     if isinstance(source, str):
         try:
@@ -269,11 +301,7 @@ def fetch(
             raise RuntimeError(f"{source.key} needs an API key. {source.key_help}")
         query = urllib.parse.urlencode({source.key_param: api_key})
         request_url = f"{url}{'&' if '?' in url else '?'}{query}"
-    request = urllib.request.Request(request_url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=600) as response:
-        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, suffix=".part") as tmp:
-            shutil.copyfileobj(response, tmp, length=1 << 20)
-    Path(tmp.name).replace(path)
+    _download(request_url, path, attempts=attempts)
     record = {
         **source.record(),
         "url": url,
