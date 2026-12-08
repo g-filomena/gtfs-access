@@ -3,7 +3,7 @@ Transitland API key in TRANSITLAND_API_KEY, the National Rail GTFS.
 
 Usage: python london_stops.py DATA [DATE]; downloads ``bods_london.zip`` into DATA and
 ``uk_rail.zip`` into its parent if missing. DATE (ISO) is a term-time weekday; by default the
-busiest Wednesday in the first 60 days of the bus feed. Writes ``DATA/bods_stops_ampeak.gpkg``.
+Wednesday on which all the feeds run their full service (``common_service_date``). Writes ``DATA/bods_stops_ampeak.gpkg``.
 """
 
 import datetime as dt
@@ -16,7 +16,7 @@ import pandas as pd
 
 from gtfs_access import (
     PTAL_AM_PEAK,
-    busiest_service_date,
+    common_service_date,
     feed_to_gdfs,
     fetch,
     load_feeds,
@@ -25,12 +25,18 @@ from gtfs_access import (
 
 data = Path(sys.argv[1])
 start = time.time()
-feed = read_feed(fetch("bods_london", data), time_window=PTAL_AM_PEAK)
+bods = fetch("bods_london", data)
+uk_rail = (
+    fetch("uk_rail", data.parent, max_age_days=28)
+    if os.environ.get("TRANSITLAND_API_KEY")
+    else None
+)
+feed = read_feed(bods, time_window=PTAL_AM_PEAK)
 print("read", {name: len(table) for name, table in feed.items()}, f"{time.time() - start:.0f} s")
 if len(sys.argv) > 2:
     date = dt.date.fromisoformat(sys.argv[2])
 else:
-    date = busiest_service_date(feed, "wednesday")
+    date = common_service_date([bods, uk_rail] if uk_rail else [bods], "wednesday")
 print("service date", date)
 
 _, stops = feed_to_gdfs(
@@ -40,9 +46,9 @@ agency = feed["agency"].set_index("agency_id")["agency_name"]
 stops["agency"] = stops["route_id"].map(
     feed["routes"].set_index("route_id")["agency_id"].map(agency)
 )
-if os.environ.get("TRANSITLAND_API_KEY"):
+if uk_rail:
     _, rail = load_feeds(
-        [fetch("uk_rail", data.parent, max_age_days=28)],
+        [uk_rail],
         crs=27700,
         time_window=PTAL_AM_PEAK,
         date=date,

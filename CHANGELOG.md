@@ -16,6 +16,9 @@
   list of places too. `walk_network` keeps every part of the network (`retain_all=True`):
   OSMnx's default keeps only the largest connected one, and drops, say, the Wirral, which
   walking does not join to Liverpool.
+- New: `common_service_date` picks a weekday on which several feeds all run their full
+  service, from their calendars: feeds cover a few weeks or months, and a fixed date falls
+  outside them sooner or later. The notebooks and the LCR example use it.
 - New: `read_feed(shapes=False)` leaves out `shapes.txt`, often the largest table (9 million
   points in the national rail feed); `load_feeds(use_shapes=False)` uses it.
 - New: `cif_to_gtfs` turns the National Rail timetable (CIF) into GTFS for given dates,
@@ -29,6 +32,12 @@
   their degrees were converted as if they were metres of a projected system, as in the
   current ATM feed (Monte Mario, EPSG:3003, putting Milan near 0°N 4°W), the conversion is
   undone; otherwise they are ignored with a warning and their trips drawn from stop to stop.
+- Fixed: the frequency of a route counted every trip with a stop in the time window,
+  including those that started long before it or ended soon after, and overstated it by
+  (window + trip duration) / window: ATM's circle lines 90 and 91, every 4 minutes, had 27
+  and 29 trips per hour. It is now the median, over the route's stops, of the trips passing
+  each in the window. This changes `route_frequency_on` and the expected waits of
+  `build_multiplex`, not PTAL, which counts the trips at each stop.
 - Fixed: a trip cut by the time window (starting before it or ending after it) or by the
   study area counted only the part of its run inside them. Drawn from its shape, it was
   too fast, its duration spread over the whole shape; drawn from stop to stop, it became a

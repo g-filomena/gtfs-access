@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -516,3 +517,55 @@ def test_overlays_replace_permanent_rail_schedules():
     assert kept["trip_id"].tolist() == ["NG30347261207261211O", "NG30348260518261212P"]
     other = pd.DataFrame({"trip_id": ["T1", "NG30347261207261211O"]})
     assert len(_drop_superseded_schedules(other)) == 2  # not a CIF feed: unchanged
+
+
+def test_common_service_date_skips_holidays_and_gaps(tmp_path):
+    from gtfs_access import common_service_date
+
+    def feed(name, start, end, removed=()):
+        path = tmp_path / name
+        path.mkdir()
+        (path / "calendar.txt").write_text(
+            "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n"
+            f"S1,1,1,1,1,1,0,0,{start},{end}\nS2,1,1,1,1,1,0,0,{start},{end}\n"
+        )
+        rows = "".join(f"S1,{date},2\n" for date in removed)
+        (path / "calendar_dates.txt").write_text("service_id,date,exception_type\n" + rows)
+        return path
+
+    # buses from 1 to 31 December, without one service on the 9th (a holiday timetable);
+    # trains from 5 to 20 December
+    buses = feed("buses", "20261201", "20261231", removed=["20261209"])
+    trains = feed("trains", "20261205", "20261220")
+    date = common_service_date([buses, trains], "wednesday", start=dt.date(2026, 12, 1))
+    assert date == dt.date(2026, 12, 16)  # the 2nd is before the trains, the 9th a holiday
+    with pytest.raises(ValueError, match="No wednesday"):
+        common_service_date([buses, trains], "wednesday", start=dt.date(2026, 12, 21))
+
+
+def test_route_frequency_counts_trips_past_its_stops(tmp_path):
+    # a trip every 30 minutes, 45 minutes from A to C: three trips touch the 08:00-09:00
+    # window, but only two pass each stop within it
+    feed = tmp_path / "long"
+    feed.mkdir()
+    (feed / "routes.txt").write_text("route_id,route_type\nR1,3\n")
+    (feed / "trips.txt").write_text("route_id,service_id,trip_id\nR1,S1,T1\nR1,S1,T2\nR1,S1,T3\n")
+    (feed / "stops.txt").write_text(
+        "stop_id,stop_name,stop_lat,stop_lon\nA,A,53.40,-2.98\nB,B,53.41,-2.98\nC,C,53.42,-2.98\n"
+    )
+    rows = []
+    for trip, start in [("T1", 7 * 60 + 40), ("T2", 8 * 60 + 10), ("T3", 8 * 60 + 40)]:
+        for sequence, (stop, offset) in enumerate([("A", 0), ("B", 25), ("C", 45)], 1):
+            minutes = start + offset
+            time = f"{minutes // 60:02d}:{minutes % 60:02d}:00"
+            rows.append(f"{trip},{time},{time},{stop},{sequence}\n")
+    (feed / "stop_times.txt").write_text(
+        "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" + "".join(rows)
+    )
+    (feed / "calendar.txt").write_text(
+        "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n"
+        "S1,1,1,1,1,1,1,1,20250101,20251231\n"
+    )
+    routes, _ = load_feeds([feed], crs=CRS, time_window=("08:00:00", "09:00:00"))
+    assert len(routes) == 1 and routes["trips"].iloc[0] == 3
+    assert routes["freq"].iloc[0] == pytest.approx(2)

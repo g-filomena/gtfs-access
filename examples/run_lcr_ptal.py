@@ -2,8 +2,9 @@
 
 Usage: python run_lcr_ptal.py [DATE [ROOT]]
 
-DATE (default 2026-12-09, a term-time Wednesday) is the day of the timetables; ROOT
-(default ../data/lcr) is where downloads and outputs go. The script downloads:
+DATE (ISO, e.g. 2026-12-09) is the day of the timetables, by default the Wednesday that
+common_service_date picks from the feeds; ROOT (default ../data/lcr) is where downloads and
+outputs go. The script downloads:
 
 - the boundary of the Combined Authority (ONS);
 - the walking network (OpenStreetMap), about 20 minutes the first time;
@@ -24,11 +25,9 @@ import pandas as pd
 import gtfs_access as ga
 
 HERE = Path(__file__).resolve().parent
-DATE = dt.date.fromisoformat(sys.argv[1]) if len(sys.argv) > 1 else dt.date(2026, 12, 9)
+DATE = dt.date.fromisoformat(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1] != "-" else None
 ROOT = Path(sys.argv[2]) if len(sys.argv) > 2 else HERE.parent / "data" / "lcr"
 DATA = ROOT.parent  # national downloads, shared with other areas
-OUT = ROOT / "outputs" / f"ptal_{DATE.isoformat()}"
-OUT.mkdir(parents=True, exist_ok=True)
 CRS = "EPSG:27700"
 GRID = 250  # metres
 
@@ -45,6 +44,10 @@ feeds = [
     ga.fetch("bods_north_west", ROOT, max_age_days=28),
     ga.fetch("uk_rail", DATA, max_age_days=28),
 ]
+DATE = DATE or ga.common_service_date(feeds, "wednesday")
+OUT = ROOT / "outputs" / f"ptal_{DATE.isoformat()}"
+OUT.mkdir(parents=True, exist_ok=True)
+print(f"timetables of {DATE}", flush=True)
 _, stops = ga.load_feeds(
     feeds,
     crs=CRS,
