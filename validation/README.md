@@ -27,8 +27,9 @@ counts as Underground, as in TfL's method.
 ## Run
 
 The notebook `docs/notebooks/london_validation.ipynb` runs the whole comparison, downloading
-what it needs into `data/london/`; with the National Rail timetable (CIF, from the Rail Data
-Marketplace) in `data/london/national_rail_cif.zip` it also counts National Rail, the
+what it needs into `data/london/`; with a Transitland API key in `TRANSITLAND_API_KEY` (for
+the `uk_rail` GTFS), or the National Rail timetable in CIF in
+`data/london/national_rail_cif.zip`, it also counts National Rail, the
 Overground and the Elizabeth line, and compares every point. The scripts do the same in
 steps:
 

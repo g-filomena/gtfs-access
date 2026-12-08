@@ -12,9 +12,10 @@ GeoPandas, graph algorithms to SciPy, NetworkX and, optionally, igraph.
 Data sources
 ------------
 
-Open feeds that download without an account, with their publisher and licence
+Open feeds, with their publisher and licence
 (``SOURCES``, ``BODS_REGIONS``). ``fetch`` keeps each download with a ``.source.json``
-recording where it came from and under which licence.
+recording where it came from and under which licence. The National Rail GTFS (``uk_rail``)
+needs a free Transitland API key in the ``TRANSITLAND_API_KEY`` environment variable.
 
 .. autosummary::
    :toctree: api/
@@ -41,7 +42,7 @@ made from OpenStreetMap must credit its contributors: ``OSM_ATTRIBUTION``.
 National Rail timetables
 ------------------------
 
-The National Rail timetable (CIF, from the Rail Data Marketplace) as GTFS, with the stations
+The National Rail timetable (CIF, from Network Rail Open Data or the National Rail Data Portal) as GTFS, with the stations
 placed by NaPTAN.
 
 .. autosummary::

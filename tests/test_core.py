@@ -109,6 +109,35 @@ def test_broken_shapes_fall_back_to_the_stops(tmp_path):
     assert routes["length"].iloc[0] == pytest.approx(130, abs=10)  # A to B, about 130 m
 
 
+def test_shapes_converted_as_metres_are_repaired(tmp_path):
+    from pyproj import Transformer
+
+    # degrees taken for UTM 30N metres and "converted" to degrees
+    to_metres = Transformer.from_crs("EPSG:4326", "EPSG:32630", always_xy=True)
+    rows = []
+    for sequence, (lon, lat) in enumerate([(-2.9800, 53.4000), (-2.9810, 53.4010)], start=1):
+        x, y = to_metres.transform(lon, lat, direction="INVERSE")
+        rows.append(f"SH1,{y:.12f},{x:.12f},{sequence}")
+    gtfs_zip = tmp_path / "converted.zip"
+    _write_gtfs_zip(
+        gtfs_zip, shapes="shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n" + "\n".join(rows)
+    )
+    with pytest.warns(UserWarning, match="as if they were EPSG:25830 metres"):
+        routes, _ = load_feeds(
+            [gtfs_zip], crs=CRS, time_window=("08:00:00", "10:00:00"), weekday="wednesday"
+        )
+    assert routes["length"].iloc[0] == pytest.approx(130, abs=10)
+
+
+def test_sources_with_an_api_key(monkeypatch, tmp_path):
+    from gtfs_access import SOURCES, fetch
+
+    monkeypatch.delenv("TRANSITLAND_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="TRANSITLAND_API_KEY"):
+        fetch("uk_rail", tmp_path)
+    assert "key_param" not in SOURCES["uk_rail"].record()
+
+
 def test_stop_frequencies_by_direction():
     stop_times = pd.DataFrame(
         {
@@ -428,11 +457,18 @@ def test_isochrone_grid_covers_the_walking_nodes():
         isochrone_grid(nodes, edges, [0], shape="circle")
 
 
-def test_trips_cut_by_the_window_join_their_whole_pattern(tmp_path):
+@pytest.mark.parametrize("use_shapes", [False, True])
+def test_trips_cut_by_the_window_join_their_whole_pattern(tmp_path, use_shapes):
     gtfs_zip = tmp_path / "cut.zip"
     tables = {
         "routes.txt": "route_id,route_short_name,route_long_name,route_type\nR1,10,Test Bus,3\n",
-        "trips.txt": "route_id,service_id,trip_id,direction_id\nR1,S1,T1,0\nR1,S1,T2,0\n",
+        "trips.txt": (
+            "route_id,service_id,trip_id,direction_id,shape_id\nR1,S1,T1,0,SH1\nR1,S1,T2,0,SH1\n"
+        ),
+        "shapes.txt": (
+            "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n"
+            "SH1,53.4000,-2.9800,1\nSH1,53.4010,-2.9810,2\nSH1,53.4020,-2.9820,3\n"
+        ),
         "stops.txt": (
             "stop_id,stop_name,stop_lat,stop_lon\n"
             "A,A,53.4000,-2.9800\nB,B,53.4010,-2.9810\nC,C,53.4020,-2.9820\n"
@@ -456,7 +492,7 @@ def test_trips_cut_by_the_window_join_their_whole_pattern(tmp_path):
         crs=CRS,
         time_window=("08:00:00", "10:00:00"),
         weekday="wednesday",
-        use_shapes=False,
+        use_shapes=use_shapes,
     )
     assert len(routes) == 1  # one variant, A-B-C, not a second one B-C
     assert routes["trips"].iloc[0] == 2

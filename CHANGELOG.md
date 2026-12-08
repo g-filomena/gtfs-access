@@ -5,21 +5,26 @@
 ### Data
 
 - New: `fetch` downloads open feeds once (`SOURCES`: the Bus Open Data Service by region,
-  ATM Milan, Trenord, NaPTAN, TfL's 2015 PTAL grid) and records next to each file its URL,
-  publisher, licence and attribution. `sources_table` lists them.
+  ATM Milan, Trenord, National Rail through Transitland, NaPTAN, TfL's 2015 PTAL grid) and
+  records next to each file its URL, publisher, licence and attribution. `sources_table`
+  lists them. A source that needs a free API key reads it from an environment variable
+  (`TRANSITLAND_API_KEY` for `uk_rail`) and never writes it to disk.
 - New: `walk_network`, `osm_boundary` and `osm_stations` get walking networks, boundaries and
   stations from OpenStreetMap through OSMnx (`pip install gtfs-access[osm]`), retrying on
   other Overpass servers when one is busy, with a GeoPackage cache.
 - New: `cif_to_gtfs` turns the National Rail timetable (CIF) into GTFS for given dates,
   with short-term cancellations and overlays, and the stations placed by NaPTAN
   (`rail_stations_from_naptan`).
-- Fixed: shapes far from a feed's stops (the current ATM feed has shapes near 0°N 4°W) are
-  ignored with a warning, and their trips drawn from stop to stop. Until now their routes
-  were lost from the multiplex network.
-- Fixed: drawn from stop to stop, a trip cut by the time window (starting before it or
-  ending after it) became a route variant of its own, with a low frequency and a long
-  expected wait. It now joins the whole pattern that contains it, whose trips give the
-  duration.
+- Fixed: shapes far from a feed's stops lost their routes from the multiplex network. When
+  their degrees were converted as if they were metres of a projected system, as in the
+  current ATM feed (Monte Mario, EPSG:3003, putting Milan near 0°N 4°W), the conversion is
+  undone; otherwise they are ignored with a warning and their trips drawn from stop to stop.
+- Fixed: a trip cut by the time window (starting before it or ending after it) or by the
+  study area counted only the part of its run inside them. Drawn from its shape, it was
+  too fast, its duration spread over the whole shape; drawn from stop to stop, it became a
+  route variant of its own, with a low frequency and a long expected wait. It now joins
+  the whole pattern of its route, direction and shape that contains it, whose trips give
+  the duration.
 
 ### Maps
 
