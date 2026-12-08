@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import tempfile
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
@@ -37,10 +38,12 @@ OSM_ATTRIBUTION = "© OpenStreetMap contributors"
 
 @dataclass(frozen=True)
 class DataSource:
-    """An open dataset that can be downloaded without an account.
+    """An open dataset and where to download it.
 
     ``url`` is the download URL, or a function that finds the current one (for portals
-    that publish each update under a new address).
+    that publish each update under a new address). A source that needs a free API key
+    names in ``key_env`` the environment variable that holds it, and in ``key_param`` the
+    query parameter that carries it; the key is never written next to the file.
     """
 
     key: str
@@ -53,6 +56,9 @@ class DataSource:
     filename: str
     url: str | Callable[[], str] = field(repr=False)
     coverage: str = ""
+    key_env: str = ""
+    key_param: str = ""
+    key_help: str = ""
 
     def download_url(self) -> str:
         return self.url() if callable(self.url) else self.url
@@ -61,6 +67,8 @@ class DataSource:
         """The source's metadata as a dict, without the URL resolver."""
         record = asdict(self)
         record.pop("url")
+        for name in ("key_param", "key_help"):
+            record.pop(name)
         return record
 
 
@@ -166,6 +174,25 @@ SOURCES: dict[str, DataSource] = {
             coverage="Access index and PTAL band every 100 m over Greater London",
         ),
         DataSource(
+            key="uk_rail",
+            title="UK National Rail, GTFS",
+            publisher="National Rail Enquiries timetable, converted into GTFS by Interline "
+            "(Transitland)",
+            page="https://www.transit.land/feeds/f-uk~rail",
+            licence="Redistribution, derived products and commercial use allowed, with "
+            "attribution (Transitland feed record)",
+            licence_url="https://www.transit.land/feeds/f-uk~rail",
+            attribution="Powered by National Rail Enquiries.",
+            filename="uk_rail.zip",
+            url="https://gtfs-source-feeds.transit.land/uk-rail.zip",
+            coverage="Every National Rail operator in Great Britain, the Overground and the "
+            "Elizabeth line included",
+            key_env="TRANSITLAND_API_KEY",
+            key_param="token",
+            key_help="Sign in at https://www.transit.land, create an API key (the free plan "
+            "is enough) and set it in the TRANSITLAND_API_KEY environment variable.",
+        ),
+        DataSource(
             key="naptan",
             title="National Public Transport Access Nodes (NaPTAN), stops",
             publisher="Department for Transport",
@@ -215,7 +242,14 @@ def fetch(
             return path
 
     url = source.download_url()
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    request_url = url
+    if source.key_env:
+        api_key = os.environ.get(source.key_env)
+        if not api_key:
+            raise RuntimeError(f"{source.key} needs an API key. {source.key_help}")
+        query = urllib.parse.urlencode({source.key_param: api_key})
+        request_url = f"{url}{'&' if '?' in url else '?'}{query}"
+    request = urllib.request.Request(request_url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(request, timeout=600) as response:
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, suffix=".part") as tmp:
             shutil.copyfileobj(response, tmp, length=1 << 20)

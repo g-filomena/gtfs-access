@@ -11,6 +11,7 @@ from zipfile import ZipFile
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+from pyproj import Transformer
 from shapely.geometry import LineString, Point
 from shapely.ops import substring
 from shapely.wkt import loads as load_wkt
@@ -377,57 +378,115 @@ def _with_trip_durations(trips: pd.DataFrame, stop_times: pd.DataFrame) -> pd.Da
     last = ordered.groupby("trip_id")["arrival_time"].last()
     duration = gtfs_time_to_minutes(last) - gtfs_time_to_minutes(first.reindex(last.index))
     duration = duration.where(duration >= 0, duration + 24 * 60).rename("duration")
-    return trips.merge(duration, left_on="trip_id", right_index=True, how="inner")
+    trips = trips.merge(duration, left_on="trip_id", right_index=True, how="inner")
+    return _with_whole_patterns(trips, ordered)
+
+
+def _pattern_keys(trips: pd.DataFrame) -> list[str]:
+    return [key for key in ("route_id", "direction_id", "shape_id") if key in trips.columns]
+
+
+def _with_whole_patterns(trips: pd.DataFrame, stop_times: pd.DataFrame) -> pd.DataFrame:
+    """Trips with ``pattern`` (their stops, in order) and ``whole`` (the pattern they belong to).
+
+    The time window keeps only the stop times inside it, and the study area only the stops
+    inside it, so a trip can show part of its stops. Its ``whole`` is the longest pattern of
+    its route, direction and shape that contains its own; it takes the mean duration of the
+    trips that run that whole pattern, when there are any.
+    """
+    patterns = (
+        stop_times.groupby("trip_id")["stop_id"]
+        .agg(lambda ids: "|" + "|".join(map(str, ids)) + "|")
+        .rename("pattern")
+    )
+    trips = trips.merge(patterns, left_on="trip_id", right_index=True, how="left")
+    keys = _pattern_keys(trips)
+    whole = pd.Series(index=trips.index, dtype=object)
+    for _, group in trips.groupby(keys, dropna=False):
+        unique = group["pattern"].dropna().drop_duplicates()
+        longest_first = unique.loc[unique.str.len().sort_values(ascending=False).index]
+        containers: list[str] = []
+        mapping: dict[str, str] = {}
+        for pattern in longest_first:
+            container = next((entry for entry in containers if pattern in entry), None)
+            if container is None:
+                containers.append(pattern)
+                container = pattern
+            mapping[pattern] = container
+        whole.loc[group.index] = group["pattern"].map(mapping)
+    trips["whole"] = whole
+    partial = trips["whole"].ne(trips["pattern"]) & trips["pattern"].notna()
+    if partial.any():
+        groups = [trips[key] for key in keys] + [trips["whole"]]
+        whole_duration = trips["duration"].where(~partial).groupby(groups, dropna=False)
+        filled = whole_duration.transform("mean")[partial]
+        trips.loc[partial, "duration"] = filled.fillna(trips.loc[partial, "duration"])
+    return trips
 
 
 def _geometries_from_stops(trips: pd.DataFrame, stop_times: pd.DataFrame) -> pd.DataFrame:
-    points = stop_times[["trip_id", "stop_sequence", "stop_id", "geometry"]].dropna(
-        subset=["geometry"]
-    )
+    """Trip geometries from stop to stop, each trip drawn along its whole pattern."""
+    points = stop_times[["trip_id", "stop_sequence", "geometry"]].dropna(subset=["geometry"])
     points = points.sort_values(["trip_id", "stop_sequence"])
-    grouped = points.groupby("trip_id")
-    lines = grouped["geometry"].agg(list)
-    keep = lines.str.len().gt(1)
-    patterns = grouped["stop_id"].agg(lambda ids: "|" + "|".join(map(str, ids)) + "|")
-    frame = pd.DataFrame({"pattern": patterns[keep], "geometry": lines[keep].map(LineString)})
-    return _merge_partial_patterns(trips.merge(frame, left_on="trip_id", right_index=True))
+    lines = points.groupby("trip_id")["geometry"].agg(list)
+    lines = lines[lines.str.len().gt(1)].map(LineString).rename("line")
+    trips = trips.merge(lines, left_on="trip_id", right_index=True, how="left")
+    keys = [*_pattern_keys(trips), "whole"]
+    runs_whole = trips.loc[trips["pattern"].eq(trips["whole"]) & trips["line"].notna()]
+    drawn = runs_whole.drop_duplicates(keys)[[*keys, "line"]].rename(columns={"line": "geometry"})
+    trips = trips.merge(drawn, on=keys, how="left")
+    trips["geometry"] = trips["geometry"].fillna(trips["line"])
+    return trips.dropna(subset=["geometry"]).drop(columns="line")
 
 
-def _merge_partial_patterns(trips: pd.DataFrame) -> pd.DataFrame:
-    """Give trips cut by the time window the geometry of the whole pattern they belong to.
+SHAPE_REPAIR_CRS = (
+    "EPSG:3003",  # Monte Mario / Italy zone 1
+    "EPSG:3004",  # Monte Mario / Italy zone 2
+    "EPSG:27700",  # British National Grid
+    "EPSG:2154",  # RGF93 / Lambert-93
+    "EPSG:3857",  # Web Mercator
+    "EPSG:3035",  # ETRS89 / LAEA Europe
+    *(f"EPSG:{code}" for code in range(25828, 25839)),  # ETRS89 / UTM 28N-38N
+    *(f"EPSG:{code}" for code in range(32628, 32639)),  # WGS 84 / UTM 28N-38N
+)
+"""Projected systems whose metres feeds have mistaken their shapes' degrees for."""
 
-    The time window keeps only the stop times inside it, so a trip that starts before the
-    window or ends after it shows part of its stops. It takes the geometry of the longest
-    stop pattern of its route and direction that contains its own, and the mean duration of
-    the trips that run that whole pattern.
-    """
-    if trips.empty:
-        return trips.drop(columns="pattern")
-    keys = ["route_id", "direction_id"] if "direction_id" in trips.columns else ["route_id"]
-    trips = trips.copy()
-    canonical = pd.Series(index=trips.index, dtype=object)
-    geometries = pd.Series(index=trips.index, dtype=object)
-    for _, group in trips.groupby(keys, dropna=False):
-        unique = group.drop_duplicates("pattern")
-        order = unique["pattern"].str.count(r"\|").sort_values(ascending=False).index
-        whole: list[tuple[str, object]] = []
-        mapping: dict[str, tuple[str, object]] = {}
-        for index in order:
-            pattern, geometry = unique.at[index, "pattern"], unique.at[index, "geometry"]
-            container = next((entry for entry in whole if pattern in entry[0]), None)
-            if container is None:
-                container = (pattern, geometry)
-                whole.append(container)
-            mapping[pattern] = container
-        canonical.loc[group.index] = [mapping[p][0] for p in group["pattern"]]
-        geometries.loc[group.index] = [mapping[p][1] for p in group["pattern"]]
-    partial = canonical.ne(trips["pattern"])
-    trips["geometry"] = geometries
-    if "duration" in trips.columns and partial.any():
-        whole_duration = trips.loc[~partial].groupby(canonical[~partial])["duration"].mean()
-        filled = canonical[partial].map(whole_duration)
-        trips.loc[partial, "duration"] = filled.fillna(trips.loc[partial, "duration"])
-    return trips.drop(columns="pattern")
+
+def _repair_shapes(shapes: pd.DataFrame, stops: pd.DataFrame, pad: float = 0.05) -> pd.DataFrame:
+    """Repair, or leave out, the shapes lying away from the feed's stops."""
+    xs = stops.geometry.map(lambda point: point.x)
+    ys = stops.geometry.map(lambda point: point.y)
+    xmin, xmax, ymin, ymax = xs.min() - pad, xs.max() + pad, ys.min() - pad, ys.max() + pad
+
+    def inside(lon, lat):
+        return (lon >= xmin) & (lon <= xmax) & (lat >= ymin) & (lat <= ymax)
+
+    outside = ~inside(shapes["shape_pt_lon"], shapes["shape_pt_lat"])
+    broken = shapes.loc[outside, "shape_id"].unique()
+    if not len(broken):
+        return shapes
+    rows = shapes["shape_id"].isin(broken)
+    lon, lat = (
+        shapes.loc[rows, "shape_pt_lon"].to_numpy(),
+        shapes.loc[rows, "shape_pt_lat"].to_numpy(),
+    )
+    for crs in SHAPE_REPAIR_CRS:
+        x, y = Transformer.from_crs("EPSG:4326", crs, always_xy=True).transform(lon, lat)
+        if inside(x, y).all():
+            shapes.loc[rows, "shape_pt_lon"] = x
+            shapes.loc[rows, "shape_pt_lat"] = y
+            warnings.warn(
+                f"{len(broken)} shapes had degrees converted as if they were {crs} metres; "
+                "the conversion was undone",
+                stacklevel=5,
+            )
+            return shapes
+    warnings.warn(
+        f"{len(broken)} shapes lie away from the feed's stops and were ignored; "
+        "their trips are drawn from stop to stop",
+        stacklevel=5,
+    )
+    return shapes.loc[~rows]
 
 
 def _geometries_from_shapes(
@@ -436,27 +495,15 @@ def _geometries_from_shapes(
     """Trip geometries from ``shapes.txt``.
 
     With ``stops``, shapes with a point farther than about 5 km (0.05 degrees) outside the
-    stops' bounding box are left out: some feeds publish broken shapes.
+    stops' bounding box are checked. When their coordinates are degrees that were converted
+    as if they were metres of a projected system (`SHAPE_REPAIR_CRS`), the conversion is
+    undone; otherwise they are left out, and their trips drawn from stop to stop.
     """
     if shapes.empty or "shape_id" not in trips:
         return pd.DataFrame(columns=[*trips.columns, "geometry"])
     shapes = shapes.dropna(subset=["shape_pt_lon", "shape_pt_lat", "shape_pt_sequence"]).copy()
     if stops is not None and len(stops):
-        xs = stops.geometry.map(lambda point: point.x)
-        ys = stops.geometry.map(lambda point: point.y)
-        pad = 0.05
-        outside = ~(
-            shapes["shape_pt_lon"].between(xs.min() - pad, xs.max() + pad)
-            & shapes["shape_pt_lat"].between(ys.min() - pad, ys.max() + pad)
-        )
-        broken = shapes.loc[outside, "shape_id"].unique()
-        if len(broken):
-            warnings.warn(
-                f"{len(broken)} shapes lie away from the feed's stops and were ignored; "
-                "their trips are drawn from stop to stop",
-                stacklevel=4,
-            )
-            shapes = shapes.loc[~shapes["shape_id"].isin(broken)]
+        shapes = _repair_shapes(shapes, stops)
     if shapes.empty:
         return pd.DataFrame(columns=[*trips.columns, "geometry"])
     shapes["geometry"] = gpd.points_from_xy(shapes["shape_pt_lon"], shapes["shape_pt_lat"])
