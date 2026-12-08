@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -27,7 +28,7 @@ from gtfs_access import (
 CRS = "EPSG:27700"
 
 
-def _write_gtfs_zip(path: Path) -> None:
+def _write_gtfs_zip(path: Path, shapes: str | None = None) -> None:
     tables = {
         "routes.txt": "route_id,route_short_name,route_long_name,route_type\nR1,10,Test Bus,3\n",
         "trips.txt": (
@@ -47,7 +48,11 @@ def _write_gtfs_zip(path: Path) -> None:
             "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n"
             "S1,1,1,1,1,1,0,0,20250101,20251231\nS2,0,0,0,0,0,1,0,20250101,20251231\n"
         ),
-        "shapes.txt": "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\nSH1,53.4000,-2.9800,1\nSH1,53.4010,-2.9810,2\n",
+        "shapes.txt": shapes
+        or (
+            "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n"
+            "SH1,53.4000,-2.9800,1\nSH1,53.4010,-2.9810,2\n"
+        ),
     }
     with ZipFile(path, "w") as zf:
         for name, text in tables.items():
@@ -85,6 +90,53 @@ def test_load_feeds_frequencies_are_per_hour(tmp_path):
     stop_a = stops.set_index("stop_id").loc["A"]
     assert stop_a["trips"] == 3 and stop_a["freq"] == pytest.approx(1.5)
     assert set(stops["feed"]) == {"sample"}
+
+
+def test_broken_shapes_fall_back_to_the_stops(tmp_path):
+    gtfs_zip = tmp_path / "broken.zip"
+    # a shape near (0, -4), far from the stops in Liverpool
+    _write_gtfs_zip(
+        gtfs_zip,
+        shapes=(
+            "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n"
+            "SH1,0.0004,-4.356,1\nSH1,0.0005,-4.357,2\n"
+        ),
+    )
+    with pytest.warns(UserWarning, match="1 shapes lie away"):
+        routes, _ = load_feeds(
+            [gtfs_zip], crs=CRS, time_window=("08:00:00", "10:00:00"), weekday="wednesday"
+        )
+    assert routes["trips"].iloc[0] == 3
+    assert routes["length"].iloc[0] == pytest.approx(130, abs=10)  # A to B, about 130 m
+
+
+def test_shapes_converted_as_metres_are_repaired(tmp_path):
+    from pyproj import Transformer
+
+    # degrees taken for UTM 30N metres and "converted" to degrees
+    to_metres = Transformer.from_crs("EPSG:4326", "EPSG:32630", always_xy=True)
+    rows = []
+    for sequence, (lon, lat) in enumerate([(-2.9800, 53.4000), (-2.9810, 53.4010)], start=1):
+        x, y = to_metres.transform(lon, lat, direction="INVERSE")
+        rows.append(f"SH1,{y:.12f},{x:.12f},{sequence}")
+    gtfs_zip = tmp_path / "converted.zip"
+    _write_gtfs_zip(
+        gtfs_zip, shapes="shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n" + "\n".join(rows)
+    )
+    with pytest.warns(UserWarning, match="as if they were EPSG:25830 metres"):
+        routes, _ = load_feeds(
+            [gtfs_zip], crs=CRS, time_window=("08:00:00", "10:00:00"), weekday="wednesday"
+        )
+    assert routes["length"].iloc[0] == pytest.approx(130, abs=10)
+
+
+def test_sources_with_an_api_key(monkeypatch, tmp_path):
+    from gtfs_access import SOURCES, fetch
+
+    monkeypatch.delenv("TRANSITLAND_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="TRANSITLAND_API_KEY"):
+        fetch("uk_rail", tmp_path)
+    assert "key_param" not in SOURCES["uk_rail"].record()
 
 
 def test_stop_frequencies_by_direction():
@@ -404,3 +456,116 @@ def test_isochrone_grid_covers_the_walking_nodes():
     assert grid["time"].min() == 0 and grid["time"].max() == pytest.approx(10)
     with pytest.raises(ValueError):
         isochrone_grid(nodes, edges, [0], shape="circle")
+
+
+@pytest.mark.parametrize("use_shapes", [False, True])
+def test_trips_cut_by_the_window_join_their_whole_pattern(tmp_path, use_shapes):
+    gtfs_zip = tmp_path / "cut.zip"
+    tables = {
+        "routes.txt": "route_id,route_short_name,route_long_name,route_type\nR1,10,Test Bus,3\n",
+        "trips.txt": (
+            "route_id,service_id,trip_id,direction_id,shape_id\nR1,S1,T1,0,SH1\nR1,S1,T2,0,SH1\n"
+        ),
+        "shapes.txt": (
+            "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n"
+            "SH1,53.4000,-2.9800,1\nSH1,53.4010,-2.9810,2\nSH1,53.4020,-2.9820,3\n"
+        ),
+        "stops.txt": (
+            "stop_id,stop_name,stop_lat,stop_lon\n"
+            "A,A,53.4000,-2.9800\nB,B,53.4010,-2.9810\nC,C,53.4020,-2.9820\n"
+        ),
+        "stop_times.txt": (
+            "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"
+            "T1,08:00:00,08:00:00,A,1\nT1,08:10:00,08:10:00,B,2\nT1,08:20:00,08:20:00,C,3\n"
+            # starts before the window: only B and C are in it
+            "T2,07:50:00,07:50:00,A,1\nT2,08:05:00,08:05:00,B,2\nT2,08:15:00,08:15:00,C,3\n"
+        ),
+        "calendar.txt": (
+            "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n"
+            "S1,1,1,1,1,1,0,0,20250101,20251231\n"
+        ),
+    }
+    with ZipFile(gtfs_zip, "w") as zf:
+        for name, text in tables.items():
+            zf.writestr(name, text)
+    routes, _ = load_feeds(
+        [gtfs_zip],
+        crs=CRS,
+        time_window=("08:00:00", "10:00:00"),
+        weekday="wednesday",
+        use_shapes=use_shapes,
+    )
+    assert len(routes) == 1  # one variant, A-B-C, not a second one B-C
+    assert routes["trips"].iloc[0] == 2
+    assert routes["duration"].iloc[0] == pytest.approx(20)  # T1's, the whole pattern
+
+
+def test_overlays_replace_permanent_rail_schedules():
+    from gtfs_access.gtfs import _drop_superseded_schedules
+
+    trips = pd.DataFrame(
+        {
+            "trip_id": [
+                "NG30347260518261212P",  # permanent, replaced this week by the overlay below
+                "NG30347261207261211O",
+                "NG30348260518261212P",  # permanent, no overlay
+            ]
+        }
+    )
+    with pytest.warns(UserWarning, match="1 permanent rail schedules"):
+        kept = _drop_superseded_schedules(trips)
+    assert kept["trip_id"].tolist() == ["NG30347261207261211O", "NG30348260518261212P"]
+    other = pd.DataFrame({"trip_id": ["T1", "NG30347261207261211O"]})
+    assert len(_drop_superseded_schedules(other)) == 2  # not a CIF feed: unchanged
+
+
+def test_common_service_date_skips_holidays_and_gaps(tmp_path):
+    from gtfs_access import common_service_date
+
+    def feed(name, start, end, removed=()):
+        path = tmp_path / name
+        path.mkdir()
+        (path / "calendar.txt").write_text(
+            "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n"
+            f"S1,1,1,1,1,1,0,0,{start},{end}\nS2,1,1,1,1,1,0,0,{start},{end}\n"
+        )
+        rows = "".join(f"S1,{date},2\n" for date in removed)
+        (path / "calendar_dates.txt").write_text("service_id,date,exception_type\n" + rows)
+        return path
+
+    # buses from 1 to 31 December, without one service on the 9th (a holiday timetable);
+    # trains from 5 to 20 December
+    buses = feed("buses", "20261201", "20261231", removed=["20261209"])
+    trains = feed("trains", "20261205", "20261220")
+    date = common_service_date([buses, trains], "wednesday", start=dt.date(2026, 12, 1))
+    assert date == dt.date(2026, 12, 16)  # the 2nd is before the trains, the 9th a holiday
+    with pytest.raises(ValueError, match="No wednesday"):
+        common_service_date([buses, trains], "wednesday", start=dt.date(2026, 12, 21))
+
+
+def test_route_frequency_counts_trips_past_its_stops(tmp_path):
+    # a trip every 30 minutes, 45 minutes from A to C: three trips touch the 08:00-09:00
+    # window, but only two pass each stop within it
+    feed = tmp_path / "long"
+    feed.mkdir()
+    (feed / "routes.txt").write_text("route_id,route_type\nR1,3\n")
+    (feed / "trips.txt").write_text("route_id,service_id,trip_id\nR1,S1,T1\nR1,S1,T2\nR1,S1,T3\n")
+    (feed / "stops.txt").write_text(
+        "stop_id,stop_name,stop_lat,stop_lon\nA,A,53.40,-2.98\nB,B,53.41,-2.98\nC,C,53.42,-2.98\n"
+    )
+    rows = []
+    for trip, start in [("T1", 7 * 60 + 40), ("T2", 8 * 60 + 10), ("T3", 8 * 60 + 40)]:
+        for sequence, (stop, offset) in enumerate([("A", 0), ("B", 25), ("C", 45)], 1):
+            minutes = start + offset
+            time = f"{minutes // 60:02d}:{minutes % 60:02d}:00"
+            rows.append(f"{trip},{time},{time},{stop},{sequence}\n")
+    (feed / "stop_times.txt").write_text(
+        "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" + "".join(rows)
+    )
+    (feed / "calendar.txt").write_text(
+        "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n"
+        "S1,1,1,1,1,1,1,1,20250101,20251231\n"
+    )
+    routes, _ = load_feeds([feed], crs=CRS, time_window=("08:00:00", "09:00:00"))
+    assert len(routes) == 1 and routes["trips"].iloc[0] == 3
+    assert routes["freq"].iloc[0] == pytest.approx(2)

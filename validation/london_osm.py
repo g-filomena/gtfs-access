@@ -1,4 +1,4 @@
-"""The Greater London walk network and railway stations from OpenStreetMap, with OSMnx.
+"""The Greater London walk network and railway stations from OpenStreetMap.
 
 Usage: python london_osm.py DATA; writes ``DATA/london_walk.gpkg`` (layers ``nodes`` and
 ``edges``, EPSG:27700) and ``DATA/london_stations.gpkg``. Files already there are kept.
@@ -9,6 +9,8 @@ import time
 from pathlib import Path
 
 import osmnx as ox
+
+from gtfs_access import osm_boundary, walk_network
 
 STATION_COLUMNS = [
     "id",
@@ -37,25 +39,18 @@ def retry(function, attempts=6, wait=30):
 
 
 data = Path(sys.argv[1])
+data.mkdir(parents=True, exist_ok=True)
 ox.settings.use_cache = True
 ox.settings.cache_folder = str(data / "osm_cache")
 ox.settings.requests_timeout = 600
 start = time.time()
-area = ox.geocode_to_gdf("Greater London, UK")
-polygon = area.to_crs(27700).buffer(1000).to_crs(4326).iloc[0]  # streets just outside count
+area = osm_boundary("Greater London, UK", 27700, cache_folder=data / "osm_cache")
+polygon = area.buffer(1000).to_crs(4326).iloc[0]  # streets just outside count
 
-walk = data / "london_walk.gpkg"
-if not walk.exists():
-    G = retry(lambda: ox.graph_from_polygon(polygon, network_type="walk", retain_all=False))
-    nodes, edges = ox.graph_to_gdfs(ox.convert.to_undirected(G))
-    nodes = nodes.to_crs(27700).reset_index().rename(columns={"osmid": "nodeID"})
-    edges = edges.to_crs(27700).reset_index()
-    edges["highway"] = edges["highway"].astype(str)
-    nodes[["nodeID", "geometry"]].to_file(walk, layer="nodes", driver="GPKG")
-    edges[["u", "v", "key", "length", "highway", "geometry"]].to_file(
-        walk, layer="edges", driver="GPKG"
-    )
-    print(f"walk network: {len(nodes)} nodes, {len(edges)} edges, {time.time() - start:.0f} s")
+nodes, edges = walk_network(
+    area, 27700, buffer=1000, cache=data / "london_walk.gpkg", cache_folder=data / "osm_cache"
+)
+print(f"walk network: {len(nodes)} nodes, {len(edges)} edges, {time.time() - start:.0f} s")
 
 stations_path = data / "london_stations.gpkg"
 if not stations_path.exists():

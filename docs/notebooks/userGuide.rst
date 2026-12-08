@@ -2,11 +2,21 @@
 User Guide
 ==========
 
-Two worked examples on central Liverpool, with the walking network from OpenStreetMap and the
-GTFS feeds of the Liverpool City Region.
+Worked examples from open data that the notebooks download themselves, with the day of the
+analysis taken from the timetables:
+
+- **PTAL** for the Comune di Milano: the access surface, access by mode, morning and evening;
+- **Service supply and corridors** in Milan: departures per stop, headways, speeds and the
+  frequency on each street;
+- **Multiplex networks** of central Milan: isochrones with and without the metro, the time
+  public transport saves, centrality and the effect of removing each mode;
+- **Validation: London**: ``compute_ptal`` against TfL's PTAL grid, with buses, the
+  Underground and National Rail.
 
 .. toctree::
    :maxdepth: 1
 
    PTAL <ptal.ipynb>
+   Service supply and corridors <supply.ipynb>
    Multiplex networks <multiplex.ipynb>
+   Validation: London <london_validation.ipynb>

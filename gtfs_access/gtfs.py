@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import warnings
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from zipfile import ZipFile
@@ -10,6 +11,7 @@ from zipfile import ZipFile
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+from pyproj import Transformer
 from shapely.geometry import LineString, Point
 from shapely.ops import substring
 from shapely.wkt import loads as load_wkt
@@ -116,6 +118,7 @@ def read_feed(
     *,
     time_window: TimeWindow | None = None,
     require_core_tables: bool = True,
+    shapes: bool = True,
 ) -> dict[str, pd.DataFrame]:
     """Read a GTFS ZIP archive or unzipped GTFS folder.
 
@@ -129,6 +132,9 @@ def read_feed(
         fit in memory. Results in that window are the same as with the whole feed.
     require_core_tables:
         If ``True``, raise an error when routes, trips, stops or stop_times are missing.
+    shapes:
+        If ``False``, ``shapes.txt`` is not read and ``shapes`` is empty: it is often the
+        largest table (millions of points in a national feed).
 
     Returns
     -------
@@ -150,6 +156,8 @@ def read_feed(
 
     feed = {
         table: _read_table(source, table, keep_stop_times if table == "stop_times" else None)
+        if shapes or table != "shapes"
+        else pd.DataFrame()
         for table in GTFS_TABLES
     }
 
@@ -293,6 +301,86 @@ def busiest_service_date(
     return max(candidates, key=lambda d: len(services_on_date(feed, d)))
 
 
+def _calendars(feed: Feed | str | Path) -> Feed:
+    if isinstance(feed, Mapping):
+        return feed
+    source = Path(feed).expanduser().resolve()
+    return {table: _read_table(source, table) for table in ("calendar", "calendar_dates")}
+
+
+def _feed_dates(feed: Feed) -> tuple[dt.date, dt.date]:
+    starts, ends = [], []
+    calendar = feed.get("calendar", pd.DataFrame())
+    if not calendar.empty:
+        starts.append(calendar["start_date"].astype(str).min())
+        ends.append(calendar["end_date"].astype(str).max())
+    calendar_dates = feed.get("calendar_dates", pd.DataFrame())
+    if not calendar_dates.empty:
+        starts.append(calendar_dates["date"].astype(str).min())
+        ends.append(calendar_dates["date"].astype(str).max())
+    if not starts:
+        raise ValueError("A feed has neither calendar nor calendar_dates")
+    return (
+        dt.datetime.strptime(min(starts), "%Y%m%d").date(),
+        dt.datetime.strptime(max(ends), "%Y%m%d").date(),
+    )
+
+
+def common_service_date(
+    feeds: Sequence[Feed | str | Path],
+    weekday: int | str = "wednesday",
+    *,
+    start: dt.date | None = None,
+    horizon: int = 60,
+) -> dt.date:
+    """A ``weekday`` on which every feed runs a full service, to analyse them together.
+
+    Feeds are published for a few weeks or months at a time, so a fixed date falls outside
+    them sooner or later. This picks, among the ``weekday`` dates that all feeds cover within
+    ``horizon`` days of ``start``, the one on which the feeds run the largest share of their
+    services: a holiday, with fewer, loses.
+
+    Parameters
+    ----------
+    feeds
+        Paths of GTFS zips or folders, or feeds from :func:`read_feed`. Only their calendars
+        are read.
+    weekday
+        A name, or 0 (Monday) to 6.
+    start
+        The first date to consider: by default today, or the latest start of the feeds.
+    horizon
+        Days after ``start`` to consider.
+
+    Returns
+    -------
+    datetime.date
+    """
+    if isinstance(weekday, str):
+        weekday = WEEKDAYS.index(weekday.lower())
+    calendars = [_calendars(feed) for feed in feeds]
+    spans = [_feed_dates(calendar) for calendar in calendars]
+    first = max([start or dt.date.today(), *(span[0] for span in spans)])
+    last = min([first + dt.timedelta(days=horizon), *(span[1] for span in spans)])
+    candidates = [
+        first + dt.timedelta(days=d)
+        for d in range((last - first).days + 1)
+        if (first + dt.timedelta(days=d)).weekday() == weekday
+    ]
+    counts = pd.DataFrame(
+        [[len(services_on_date(calendar, d)) for calendar in calendars] for d in candidates],
+        index=candidates,
+        dtype=float,
+    )
+    counts = counts.loc[counts.gt(0).all(axis=1)]
+    if counts.empty:
+        raise ValueError(
+            f"No {WEEKDAYS[weekday]} between {first} and {last} on which every feed runs"
+        )
+    score = (counts / counts.max()).sum(axis=1)
+    return score.idxmax()
+
+
 def filter_trips_by_services(
     trips: pd.DataFrame,
     stop_times: pd.DataFrame,
@@ -376,21 +464,163 @@ def _with_trip_durations(trips: pd.DataFrame, stop_times: pd.DataFrame) -> pd.Da
     last = ordered.groupby("trip_id")["arrival_time"].last()
     duration = gtfs_time_to_minutes(last) - gtfs_time_to_minutes(first.reindex(last.index))
     duration = duration.where(duration >= 0, duration + 24 * 60).rename("duration")
-    return trips.merge(duration, left_on="trip_id", right_index=True, how="inner")
+    trips = trips.merge(duration, left_on="trip_id", right_index=True, how="inner")
+    return _with_whole_patterns(trips, ordered)
+
+
+CIF_TRIP_ID = r"^[A-Z]?([A-Z]\d{5})\d{12}([PONC])$"
+"""Trip IDs made from a CIF schedule: train UID, start and end dates, STP indicator."""
+
+
+def _drop_superseded_schedules(trips: pd.DataFrame) -> pd.DataFrame:
+    """Drop the permanent schedules of trains that run an overlay on the same date.
+
+    In the National Rail timetable (CIF) a short-term overlay (STP ``O``, or a new schedule
+    ``N``) replaces, on its dates, the permanent schedule (``P``) of the same train. Feeds
+    converted from it can keep both, which doubles the trains on those dates. ``trips`` are
+    those running on one date; their IDs must all follow ``CIF_TRIP_ID``, or nothing changes.
+    """
+    if trips.empty:
+        return trips
+    parts = trips["trip_id"].astype(str).str.extract(CIF_TRIP_ID)
+    if parts[0].isna().any():
+        return trips
+    uid, stp = parts[0], parts[1]
+    overlaid = stp.isin(["O", "N"]).groupby(uid).transform("any")
+    superseded = overlaid & stp.eq("P")
+    if superseded.any():
+        warnings.warn(
+            f"{int(superseded.sum())} permanent rail schedules replaced by overlays on the "
+            "same date were dropped",
+            stacklevel=4,
+        )
+    return trips.loc[~superseded]
+
+
+def _pattern_keys(trips: pd.DataFrame) -> list[str]:
+    return [key for key in ("route_id", "direction_id", "shape_id") if key in trips.columns]
+
+
+def _with_whole_patterns(trips: pd.DataFrame, stop_times: pd.DataFrame) -> pd.DataFrame:
+    """Trips with ``pattern`` (their stops, in order) and ``whole`` (the pattern they belong to).
+
+    The time window keeps only the stop times inside it, and the study area only the stops
+    inside it, so a trip can show part of its stops. Its ``whole`` is the longest pattern of
+    its route, direction and shape that contains its own; it takes the mean duration of the
+    trips that run that whole pattern, when there are any.
+    """
+    patterns = (
+        stop_times.groupby("trip_id")["stop_id"]
+        .agg(lambda ids: "|" + "|".join(map(str, ids)) + "|")
+        .rename("pattern")
+    )
+    trips = trips.merge(patterns, left_on="trip_id", right_index=True, how="left")
+    keys = _pattern_keys(trips)
+    whole = pd.Series(index=trips.index, dtype=object)
+    for _, group in trips.groupby(keys, dropna=False):
+        unique = group["pattern"].dropna().drop_duplicates()
+        longest_first = unique.loc[unique.str.len().sort_values(ascending=False).index]
+        containers: list[str] = []
+        mapping: dict[str, str] = {}
+        for pattern in longest_first:
+            container = next((entry for entry in containers if pattern in entry), None)
+            if container is None:
+                containers.append(pattern)
+                container = pattern
+            mapping[pattern] = container
+        whole.loc[group.index] = group["pattern"].map(mapping)
+    trips["whole"] = whole
+    partial = trips["whole"].ne(trips["pattern"]) & trips["pattern"].notna()
+    if partial.any():
+        groups = [trips[key] for key in keys] + [trips["whole"]]
+        whole_duration = trips["duration"].where(~partial).groupby(groups, dropna=False)
+        filled = whole_duration.transform("mean")[partial]
+        trips.loc[partial, "duration"] = filled.fillna(trips.loc[partial, "duration"])
+    return trips
 
 
 def _geometries_from_stops(trips: pd.DataFrame, stop_times: pd.DataFrame) -> pd.DataFrame:
+    """Trip geometries from stop to stop, each trip drawn along its whole pattern."""
     points = stop_times[["trip_id", "stop_sequence", "geometry"]].dropna(subset=["geometry"])
     points = points.sort_values(["trip_id", "stop_sequence"])
     lines = points.groupby("trip_id")["geometry"].agg(list)
-    lines = lines[lines.str.len().gt(1)].map(LineString).rename("geometry")
-    return trips.merge(lines, left_on="trip_id", right_index=True, how="inner")
+    lines = lines[lines.str.len().gt(1)].map(LineString).rename("line")
+    trips = trips.merge(lines, left_on="trip_id", right_index=True, how="left")
+    keys = [*_pattern_keys(trips), "whole"]
+    runs_whole = trips.loc[trips["pattern"].eq(trips["whole"]) & trips["line"].notna()]
+    drawn = runs_whole.drop_duplicates(keys)[[*keys, "line"]].rename(columns={"line": "geometry"})
+    trips = trips.merge(drawn, on=keys, how="left")
+    trips["geometry"] = trips["geometry"].fillna(trips["line"])
+    return trips.dropna(subset=["geometry"]).drop(columns="line")
 
 
-def _geometries_from_shapes(trips: pd.DataFrame, shapes: pd.DataFrame) -> pd.DataFrame:
+SHAPE_REPAIR_CRS = (
+    "EPSG:3003",  # Monte Mario / Italy zone 1
+    "EPSG:3004",  # Monte Mario / Italy zone 2
+    "EPSG:27700",  # British National Grid
+    "EPSG:2154",  # RGF93 / Lambert-93
+    "EPSG:3857",  # Web Mercator
+    "EPSG:3035",  # ETRS89 / LAEA Europe
+    *(f"EPSG:{code}" for code in range(25828, 25839)),  # ETRS89 / UTM 28N-38N
+    *(f"EPSG:{code}" for code in range(32628, 32639)),  # WGS 84 / UTM 28N-38N
+)
+"""Projected systems whose metres feeds have mistaken their shapes' degrees for."""
+
+
+def _repair_shapes(shapes: pd.DataFrame, stops: pd.DataFrame, pad: float = 0.05) -> pd.DataFrame:
+    """Repair, or leave out, the shapes lying away from the feed's stops."""
+    xs = stops.geometry.map(lambda point: point.x)
+    ys = stops.geometry.map(lambda point: point.y)
+    xmin, xmax, ymin, ymax = xs.min() - pad, xs.max() + pad, ys.min() - pad, ys.max() + pad
+
+    def inside(lon, lat):
+        return (lon >= xmin) & (lon <= xmax) & (lat >= ymin) & (lat <= ymax)
+
+    outside = ~inside(shapes["shape_pt_lon"], shapes["shape_pt_lat"])
+    broken = shapes.loc[outside, "shape_id"].unique()
+    if not len(broken):
+        return shapes
+    rows = shapes["shape_id"].isin(broken)
+    lon, lat = (
+        shapes.loc[rows, "shape_pt_lon"].to_numpy(),
+        shapes.loc[rows, "shape_pt_lat"].to_numpy(),
+    )
+    for crs in SHAPE_REPAIR_CRS:
+        x, y = Transformer.from_crs("EPSG:4326", crs, always_xy=True).transform(lon, lat)
+        if inside(x, y).all():
+            shapes.loc[rows, "shape_pt_lon"] = x
+            shapes.loc[rows, "shape_pt_lat"] = y
+            warnings.warn(
+                f"{len(broken)} shapes had degrees converted as if they were {crs} metres; "
+                "the conversion was undone",
+                stacklevel=5,
+            )
+            return shapes
+    warnings.warn(
+        f"{len(broken)} shapes lie away from the feed's stops and were ignored; "
+        "their trips are drawn from stop to stop",
+        stacklevel=5,
+    )
+    return shapes.loc[~rows]
+
+
+def _geometries_from_shapes(
+    trips: pd.DataFrame, shapes: pd.DataFrame, stops: pd.DataFrame | None = None
+) -> pd.DataFrame:
+    """Trip geometries from ``shapes.txt``.
+
+    With ``stops``, shapes with a point farther than about 5 km (0.05 degrees) outside the
+    stops' bounding box are checked. When their coordinates are degrees that were converted
+    as if they were metres of a projected system (`SHAPE_REPAIR_CRS`), the conversion is
+    undone; otherwise they are left out, and their trips drawn from stop to stop.
+    """
     if shapes.empty or "shape_id" not in trips:
         return pd.DataFrame(columns=[*trips.columns, "geometry"])
     shapes = shapes.dropna(subset=["shape_pt_lon", "shape_pt_lat", "shape_pt_sequence"]).copy()
+    if stops is not None and len(stops):
+        shapes = _repair_shapes(shapes, stops)
+    if shapes.empty:
+        return pd.DataFrame(columns=[*trips.columns, "geometry"])
     shapes["geometry"] = gpd.points_from_xy(shapes["shape_pt_lon"], shapes["shape_pt_lat"])
     shapes = shapes.sort_values(["shape_id", "shape_pt_sequence"])
     lines = shapes.groupby("shape_id")["geometry"].agg(list)
@@ -398,7 +628,16 @@ def _geometries_from_shapes(trips: pd.DataFrame, shapes: pd.DataFrame) -> pd.Dat
     return trips.merge(lines, left_on="shape_id", right_index=True, how="inner")
 
 
-def _route_geometries(trips: pd.DataFrame, routes: pd.DataFrame, hours: float) -> gpd.GeoDataFrame:
+def _route_geometries(
+    trips: pd.DataFrame, routes: pd.DataFrame, hours: float, stop_times: pd.DataFrame
+) -> gpd.GeoDataFrame:
+    """One row per route variant, with its trips in the window and its frequency.
+
+    ``freq`` is the median, over the variant's stops, of the trips passing each stop in the
+    window, per hour. Counting the trips with any stop in the window would also count those
+    that started long before it or end soon after, and overstate the frequency by
+    (window + trip duration) / window.
+    """
     columns = ["route_id", "trips", "freq", "duration", "geometry"]
     if trips.empty:
         return gpd.GeoDataFrame(columns=columns, geometry="geometry", crs="EPSG:4326")
@@ -412,12 +651,17 @@ def _route_geometries(trips: pd.DataFrame, routes: pd.DataFrame, hours: float) -
         trips["direction_id"] = trips["direction_id"].fillna("0").astype(str)
         keys.insert(1, "direction_id")
 
+    trips["_variant"] = trips.groupby(keys, dropna=False).ngroup()
+    passing = stop_times[["trip_id", "stop_id"]].merge(trips[["trip_id", "_variant"]], on="trip_id")
+    per_stop = passing.groupby(["_variant", "stop_id"])["trip_id"].nunique()
     variants = (
-        trips.groupby(keys, dropna=False, as_index=False)
+        trips.groupby([*keys, "_variant"], dropna=False, as_index=False)
         .agg(trips=("trip_id", "nunique"), duration=("duration", "mean"))
         .merge(routes, on="route_id", how="left")
     )
-    variants["freq"] = variants["trips"] / hours
+    median_passing = per_stop.groupby(level="_variant").median()
+    variants["freq"] = variants["_variant"].map(median_passing).fillna(0) / hours
+    variants = variants.drop(columns="_variant")
     variants["geometry"] = variants["wkt"].map(load_wkt)
     return gpd.GeoDataFrame(variants.drop(columns="wkt"), geometry="geometry", crs="EPSG:4326")
 
@@ -463,9 +707,9 @@ def feed_to_gdfs(
     Returns
     -------
     routes, stops:
-        ``routes``: one row per route variant (route, direction, shape) with ``trips``,
-        ``freq`` (trips per hour in the window), ``duration`` (mean trip minutes) and
-        ``length``. ``stops``: one row per stop, route (and direction) with ``trips`` and
+        ``routes``: one row per route variant (route, direction, shape) with ``trips`` (with
+        a stop in the window), ``freq`` (trips per hour past its stops: the median over
+        them), ``duration`` (mean trip minutes) and ``length``. ``stops``: one row per stop, route (and direction) with ``trips`` and
         ``freq``.
     """
     hours = window_hours(time_window)
@@ -479,6 +723,9 @@ def feed_to_gdfs(
         trips, stop_times, _service_ids(feed, service_ids, weekday, date)
     )
     trips, stop_times = _filter_trips_by_id_patterns(trips, stop_times, trip_id_patterns)
+    if date is not None:
+        trips = _drop_superseded_schedules(trips)
+        stop_times = stop_times.loc[stop_times["trip_id"].isin(trips["trip_id"])]
 
     route_columns = [
         column
@@ -502,13 +749,15 @@ def feed_to_gdfs(
 
     trips = _with_trip_durations(trips, stop_times)
     if use_shapes and not feed.get("shapes", pd.DataFrame()).empty and "shape_id" in trips:
-        with_geometry = _geometries_from_shapes(trips, feed["shapes"])
-        if with_geometry.empty:
-            with_geometry = _geometries_from_stops(trips, stop_times)
+        with_geometry = _geometries_from_shapes(trips, feed["shapes"], stops)
+        missing = trips.loc[~trips["trip_id"].isin(with_geometry["trip_id"])]
+        if len(missing):
+            from_stops = _geometries_from_stops(missing, stop_times)
+            with_geometry = pd.concat([with_geometry, from_stops], ignore_index=True)
     else:
         with_geometry = _geometries_from_stops(trips, stop_times)
 
-    routes_gdf = _route_geometries(with_geometry, routes, hours)
+    routes_gdf = _route_geometries(with_geometry, routes, hours, stop_times)
     stops_gdf = stop_frequencies(stop_times, hours).merge(stops_lookup, on="stop_id", how="left")
     stops_gdf = gpd.GeoDataFrame(stops_gdf, geometry="geometry", crs="EPSG:4326")
 
@@ -554,7 +803,7 @@ def load_feeds(
     stops: list[gpd.GeoDataFrame] = []
     for index, (path, name) in enumerate(zip(paths, feed_names, strict=True)):
         feed_routes, feed_stops = feed_to_gdfs(
-            read_feed(path, time_window=time_window),
+            read_feed(path, time_window=time_window, shapes=use_shapes),
             crs=crs,
             time_window=time_window,
             weekday=weekday,
