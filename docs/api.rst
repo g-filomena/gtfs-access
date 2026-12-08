@@ -67,6 +67,7 @@ routes and stops with their frequency. ``PTAL_AM_PEAK`` is TfL's AM peak window,
    services_for_weekday
    services_on_date
    busiest_service_date
+   common_service_date
    filter_trips_by_services
    filter_stop_times_by_window
    drop_one_stop_trips

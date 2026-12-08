@@ -11,7 +11,9 @@ Public transport accessibility from GTFS feeds, with GeoDataFrames in and out:
 - **corridors**: public transport frequency on street segments, and origin–destination desire
   lines;
 - **multiplex networks**: the walking network plus one layer per mode, with travel times,
-  isochrones, centrality and resilience measures.
+  isochrones, centrality and resilience measures;
+- **open data**: timetables, boundaries and walking networks downloaded with their licences,
+  and maps of the results as smoothed surfaces.
 
 ## Install
 
@@ -19,31 +21,55 @@ Public transport accessibility from GTFS feeds, with GeoDataFrames in and out:
 pip install gtfs-access
 ```
 
-It needs Python 3.10+, with pandas, GeoPandas, Shapely, NetworkX, SciPy and Matplotlib.
-`pip install gtfs-access[igraph]` adds igraph, which `multiplex_centrality` uses to compute
-betweenness and closeness much faster.
+It needs Python 3.10+, with pandas, GeoPandas, Shapely, NetworkX, SciPy and Matplotlib. Two
+extras:
+
+- `pip install gtfs-access[osm]` adds OSMnx, for walking networks, boundaries and stations
+  from OpenStreetMap;
+- `pip install gtfs-access[igraph]` adds igraph, which `multiplex_centrality` uses to compute
+  betweenness and closeness much faster.
+
+## Data
+
+`fetch` downloads an open dataset once into a data folder and writes next to it a
+`.source.json` with the URL, the publisher, the licence, the attribution and the download
+time. `sources_table()` lists them all:
+
+| Key | Data | Licence |
+| --- | --- | --- |
+| `bods_<region>` | Bus timetables of England by region (London: also the Underground, the DLR and Tramlink) | OGL v3 |
+| `uk_rail` | National Rail, the Overground and the Elizabeth line | NRE Open Data Licence |
+| `milano_atm`, `lombardia_trenord` | Milan's metro, trams and buses; Lombardy's trains | CC BY |
+| `naptan` | Stops and stations of Great Britain | OGL v3 |
+| `ons_combined_authorities` | Boundaries of England's combined authorities | OGL v3 |
+| `tfl_ptal_2015` | TfL's PTAL, every 100 m over London | OGL v2 |
+
+`uk_rail` needs a free API key from [Transitland](https://www.transit.land), in the
+`TRANSITLAND_API_KEY` environment variable; the others need no account. `walk_network`,
+`osm_boundary` and `osm_stations` get the rest from OpenStreetMap (ODbL).
+
+Feeds cover a few weeks or months at a time, so a fixed date falls outside them sooner or
+later. `common_service_date` picks a weekday on which all of them run their full service.
 
 ## PTAL
 
 ```python
-import geopandas as gpd
-from gtfs_access import PTAL_AM_PEAK, compute_ptal, create_square_grid, load_feeds
+import gtfs_access as ga
 
+CRS = "EPSG:32632"
+comune = ga.osm_boundary("Milano, Lombardia, Italia", CRS)
+nodes, edges = ga.walk_network(comune, CRS, buffer=1000)  # nodes with nodeID, edges with u, v
+
+feeds = [ga.fetch("milano_atm"), ga.fetch("lombardia_trenord")]
+date = ga.common_service_date(feeds, "wednesday")
 # stops by route, with their frequency (services per hour) in TfL's AM peak, 08:15-09:15
-routes, stops = load_feeds(
-    ["data/bus.zip", "data/rail.zip"],
-    crs="EPSG:27700",
-    time_window=PTAL_AM_PEAK,
-    weekday="wednesday",
-)
+routes, stops = ga.load_feeds(feeds, crs=CRS, time_window=ga.PTAL_AM_PEAK, date=date)
 
-# a walking network in a projected CRS: nodes with nodeID, edges with u and v
-nodes = gpd.read_file("data/walk.gpkg", layer="nodes")
-edges = gpd.read_file("data/walk.gpkg", layer="edges")
+grid = ga.create_square_grid(nodes, side_length=100, study_area=comune.union_all())
+ptal = ga.compute_ptal(nodes, edges, grid, stops)
+ptal[["ai", "ptal", "ai_bus", "ai_metro", "dominant_mode"]]
 
-grid = create_square_grid(nodes, side_length=100, study_area=boundary)
-ptal = compute_ptal(nodes, edges, grid, stops)
-ptal[["ai", "ptal", "ai_bus", "ai_rail", "dominant_mode"]]
+fig, ax = ga.plot_ptal_surface(ptal, boundary=comune)
 ```
 
 `compute_ptal` follows *Assessing transport connectivity in London* (TfL, 2015):
@@ -75,20 +101,26 @@ Rail timetables. Over London, the access index has a correlation of 0.88 with Tf
 the points get the same band, and 87% are within one band. See
 [`validation/README.md`](validation/README.md).
 
+## Maps
+
+`plot_ptal_surface` draws the access index as a smoothed surface in the PTAL bands,
+`plot_isochrones` travel times in minutes, and `plot_surface` any value on a grid. They take
+a boundary, the streets and other layers to draw over the surface, and a dark or light
+background.
+
 ## Service supply
 
 ```python
-from gtfs_access import busiest_service_date, build_route_stop_graph, read_feed
-
-feed = read_feed("data/gtt.zip", time_window=("07:00:00", "10:00:00"))  # filters stop_times while reading
-date = busiest_service_date(feed, "wednesday")
-supply = build_route_stop_graph(feed, "EPSG:3003", date=date, window=("08:00:00", "10:00:00"))
+feed = ga.read_feed(ga.fetch("milano_atm"), time_window=("07:00:00", "10:00:00"))
+supply = ga.build_route_stop_graph(feed, CRS, date=date, window=("07:00:00", "10:00:00"))
 supply.stops        # GeoDataFrame: stops served, their main mode and departures per hour
 supply.route_stops  # GeoDataFrame: one node per route, direction and stop, with its headway
 supply.rides        # GeoDataFrame: ride edges between consecutive stops, median minutes
 ```
 
-`feed_to_gdfs` and `load_feeds` select a service day by `weekday`, `date` or `service_ids`. They return:
+`read_feed` with a `time_window` reads only the stop times in it, so large feeds fit in
+memory. `feed_to_gdfs` and `load_feeds` select a service day by `weekday`, `date` or
+`service_ids`. They return:
 
 - **routes**: one line per route, with `trips`, `freq` (per hour) and `duration`;
 - **stops**: one point per stop, route and direction, with `trips` and `freq`.
@@ -99,28 +131,22 @@ bus and 900 a tram.
 ## Corridors
 
 ```python
-from gtfs_access import desire_lines, route_frequency_on
-
-freq = route_frequency_on(edges, routes, direction_column="direction_id", group_column="route_type")
+freq = ga.route_frequency_on(streets, routes, direction_column="direction_id", transect=12)
 ```
+
+`route_frequency_on` gives the services per hour along each street segment; `desire_lines`
+draws origin–destination flows between stops.
 
 ## Multiplex networks
 
 ```python
-from gtfs_access import build_multiplex, mode_resilience, multiplex_centrality
+m_nodes, m_edges = ga.build_multiplex(nodes, edges, routes, stops_gdf=stops, study_area=area)
+centrality = ga.multiplex_centrality(m_nodes, m_edges, approximate_k=500)
+removal = ga.mode_resilience(m_nodes, m_edges)
 
-m_nodes, m_edges = build_multiplex(nodes, edges, routes, stops_gdf=stops, study_area=boundary)
-centrality = multiplex_centrality(m_nodes, m_edges, approximate_k=500)
-removal = mode_resilience(m_nodes, m_edges)
-```
-
-Travel times and isochrones on the multiplex network, from points or node IDs:
-
-```python
-from gtfs_access import isochrone_grid, travel_times
-
-times = travel_times(m_nodes, m_edges, duomo_point)  # minutes, with expected waits
-grid = isochrone_grid(m_nodes, m_edges, duomo_point, side_length=100, study_area=boundary)
+times = ga.travel_times(m_nodes, m_edges, origin)  # minutes, with expected waits
+grid = ga.isochrone_grid(m_nodes, m_edges, origin, side_length=100, study_area=area)
+fig, ax = ga.plot_isochrones(grid)
 ```
 
 `build_multiplex` splits the routes at their stops and links each stop on foot to the nearest
@@ -134,12 +160,12 @@ OpenTripPlanner.
 ## Documentation
 
 The [documentation](https://gtfs-access.readthedocs.io/en/latest/) has the API reference
-and a User Guide: PTAL and a multiplex network for Milan, and the validation against TfL's
-PTAL grid for London. The notebooks download their data, with its licences, through
-`fetch`, `walk_network` and `osm_boundary`. To build the documentation locally,
-`pip install -e ".[docs]"` and `make html` in `docs/`.
+and a User Guide of notebooks that download their own data: PTAL, service supply and a
+multiplex network for Milan, and the validation against TfL's PTAL grid for London. To build
+the documentation locally, `pip install -e ".[docs]"` and `make html` in `docs/`.
 
-`examples/` has the scripts behind the PTAL map of the Liverpool City Region.
+`examples/` builds the PTAL of the Liverpool City Region and its maps from open data:
+the ONS boundary, OpenStreetMap, BODS and National Rail.
 
 ## Licence
 

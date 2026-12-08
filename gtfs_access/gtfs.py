@@ -301,6 +301,86 @@ def busiest_service_date(
     return max(candidates, key=lambda d: len(services_on_date(feed, d)))
 
 
+def _calendars(feed: Feed | str | Path) -> Feed:
+    if isinstance(feed, Mapping):
+        return feed
+    source = Path(feed).expanduser().resolve()
+    return {table: _read_table(source, table) for table in ("calendar", "calendar_dates")}
+
+
+def _feed_dates(feed: Feed) -> tuple[dt.date, dt.date]:
+    starts, ends = [], []
+    calendar = feed.get("calendar", pd.DataFrame())
+    if not calendar.empty:
+        starts.append(calendar["start_date"].astype(str).min())
+        ends.append(calendar["end_date"].astype(str).max())
+    calendar_dates = feed.get("calendar_dates", pd.DataFrame())
+    if not calendar_dates.empty:
+        starts.append(calendar_dates["date"].astype(str).min())
+        ends.append(calendar_dates["date"].astype(str).max())
+    if not starts:
+        raise ValueError("A feed has neither calendar nor calendar_dates")
+    return (
+        dt.datetime.strptime(min(starts), "%Y%m%d").date(),
+        dt.datetime.strptime(max(ends), "%Y%m%d").date(),
+    )
+
+
+def common_service_date(
+    feeds: Sequence[Feed | str | Path],
+    weekday: int | str = "wednesday",
+    *,
+    start: dt.date | None = None,
+    horizon: int = 60,
+) -> dt.date:
+    """A ``weekday`` on which every feed runs a full service, to analyse them together.
+
+    Feeds are published for a few weeks or months at a time, so a fixed date falls outside
+    them sooner or later. This picks, among the ``weekday`` dates that all feeds cover within
+    ``horizon`` days of ``start``, the one on which the feeds run the largest share of their
+    services: a holiday, with fewer, loses.
+
+    Parameters
+    ----------
+    feeds
+        Paths of GTFS zips or folders, or feeds from :func:`read_feed`. Only their calendars
+        are read.
+    weekday
+        A name, or 0 (Monday) to 6.
+    start
+        The first date to consider: by default today, or the latest start of the feeds.
+    horizon
+        Days after ``start`` to consider.
+
+    Returns
+    -------
+    datetime.date
+    """
+    if isinstance(weekday, str):
+        weekday = WEEKDAYS.index(weekday.lower())
+    calendars = [_calendars(feed) for feed in feeds]
+    spans = [_feed_dates(calendar) for calendar in calendars]
+    first = max([start or dt.date.today(), *(span[0] for span in spans)])
+    last = min([first + dt.timedelta(days=horizon), *(span[1] for span in spans)])
+    candidates = [
+        first + dt.timedelta(days=d)
+        for d in range((last - first).days + 1)
+        if (first + dt.timedelta(days=d)).weekday() == weekday
+    ]
+    counts = pd.DataFrame(
+        [[len(services_on_date(calendar, d)) for calendar in calendars] for d in candidates],
+        index=candidates,
+        dtype=float,
+    )
+    counts = counts.loc[counts.gt(0).all(axis=1)]
+    if counts.empty:
+        raise ValueError(
+            f"No {WEEKDAYS[weekday]} between {first} and {last} on which every feed runs"
+        )
+    score = (counts / counts.max()).sum(axis=1)
+    return score.idxmax()
+
+
 def filter_trips_by_services(
     trips: pd.DataFrame,
     stop_times: pd.DataFrame,
@@ -548,7 +628,16 @@ def _geometries_from_shapes(
     return trips.merge(lines, left_on="shape_id", right_index=True, how="inner")
 
 
-def _route_geometries(trips: pd.DataFrame, routes: pd.DataFrame, hours: float) -> gpd.GeoDataFrame:
+def _route_geometries(
+    trips: pd.DataFrame, routes: pd.DataFrame, hours: float, stop_times: pd.DataFrame
+) -> gpd.GeoDataFrame:
+    """One row per route variant, with its trips in the window and its frequency.
+
+    ``freq`` is the median, over the variant's stops, of the trips passing each stop in the
+    window, per hour. Counting the trips with any stop in the window would also count those
+    that started long before it or end soon after, and overstate the frequency by
+    (window + trip duration) / window.
+    """
     columns = ["route_id", "trips", "freq", "duration", "geometry"]
     if trips.empty:
         return gpd.GeoDataFrame(columns=columns, geometry="geometry", crs="EPSG:4326")
@@ -562,12 +651,17 @@ def _route_geometries(trips: pd.DataFrame, routes: pd.DataFrame, hours: float) -
         trips["direction_id"] = trips["direction_id"].fillna("0").astype(str)
         keys.insert(1, "direction_id")
 
+    trips["_variant"] = trips.groupby(keys, dropna=False).ngroup()
+    passing = stop_times[["trip_id", "stop_id"]].merge(trips[["trip_id", "_variant"]], on="trip_id")
+    per_stop = passing.groupby(["_variant", "stop_id"])["trip_id"].nunique()
     variants = (
-        trips.groupby(keys, dropna=False, as_index=False)
+        trips.groupby([*keys, "_variant"], dropna=False, as_index=False)
         .agg(trips=("trip_id", "nunique"), duration=("duration", "mean"))
         .merge(routes, on="route_id", how="left")
     )
-    variants["freq"] = variants["trips"] / hours
+    median_passing = per_stop.groupby(level="_variant").median()
+    variants["freq"] = variants["_variant"].map(median_passing).fillna(0) / hours
+    variants = variants.drop(columns="_variant")
     variants["geometry"] = variants["wkt"].map(load_wkt)
     return gpd.GeoDataFrame(variants.drop(columns="wkt"), geometry="geometry", crs="EPSG:4326")
 
@@ -613,9 +707,9 @@ def feed_to_gdfs(
     Returns
     -------
     routes, stops:
-        ``routes``: one row per route variant (route, direction, shape) with ``trips``,
-        ``freq`` (trips per hour in the window), ``duration`` (mean trip minutes) and
-        ``length``. ``stops``: one row per stop, route (and direction) with ``trips`` and
+        ``routes``: one row per route variant (route, direction, shape) with ``trips`` (with
+        a stop in the window), ``freq`` (trips per hour past its stops: the median over
+        them), ``duration`` (mean trip minutes) and ``length``. ``stops``: one row per stop, route (and direction) with ``trips`` and
         ``freq``.
     """
     hours = window_hours(time_window)
@@ -663,7 +757,7 @@ def feed_to_gdfs(
     else:
         with_geometry = _geometries_from_stops(trips, stop_times)
 
-    routes_gdf = _route_geometries(with_geometry, routes, hours)
+    routes_gdf = _route_geometries(with_geometry, routes, hours, stop_times)
     stops_gdf = stop_frequencies(stop_times, hours).merge(stops_lookup, on="stop_id", how="left")
     stops_gdf = gpd.GeoDataFrame(stops_gdf, geometry="geometry", crs="EPSG:4326")
 

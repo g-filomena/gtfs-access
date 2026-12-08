@@ -1,7 +1,7 @@
 """Smoothed maps of the LCR PTAL surface, in the four styles of the LCRCA maps.
 
 Usage: python plot_lcr_ptal.py [DATE [ROOT]], with the same arguments as run_lcr_ptal.py,
-whose outputs it maps. The maps go in outputs/ptal_<DATE>/maps/.
+whose outputs it maps (by default the latest). The maps go in outputs/ptal_<DATE>/maps/.
 """
 
 import datetime as dt
@@ -15,8 +15,14 @@ from matplotlib.colors import LinearSegmentedColormap
 import gtfs_access as ga
 
 HERE = Path(__file__).resolve().parent
-DATE = dt.date.fromisoformat(sys.argv[1]) if len(sys.argv) > 1 else dt.date(2026, 12, 9)
+if len(sys.argv) > 1 and sys.argv[1] != "-":
+    DATE = dt.date.fromisoformat(sys.argv[1])
+else:  # the latest output of run_lcr_ptal.py
+    DATE = None
 ROOT = Path(sys.argv[2]) if len(sys.argv) > 2 else HERE.parent / "data" / "lcr"
+if DATE is None:
+    latest = max((ROOT / "outputs").glob("ptal_????-??-??"))
+    DATE = dt.date.fromisoformat(latest.name.removeprefix("ptal_"))
 OUT = ROOT / "outputs" / f"ptal_{DATE.isoformat()}"
 MAPS = OUT / "maps"
 MAPS.mkdir(parents=True, exist_ok=True)

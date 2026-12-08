@@ -10,6 +10,7 @@ from .grid import (
 )
 from .gtfs import (
     busiest_service_date,
+    common_service_date,
     drop_one_stop_trips,
     feed_to_gdfs,
     filter_stop_times_by_window,
@@ -79,6 +80,7 @@ __all__ = [
     "build_multiplex",
     "build_route_stop_graph",
     "busiest_service_date",
+    "common_service_date",
     "centrality_summary_by_layer",
     "cif_to_gtfs",
     "compute_ptal",
