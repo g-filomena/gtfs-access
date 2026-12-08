@@ -1,6 +1,6 @@
 """National Rail timetables, in the Common Interface File (CIF) format, to GTFS.
 
-The National Rail timetable comes from the Rail Data Marketplace (free account) as a zip
+The National Rail timetable comes from the National Rail Data Portal or Network Rail as a zip
 with the full CIF extract (``.MCA``). It covers every passenger train in Great Britain:
 National Rail operators, London Overground, the Elizabeth line, Merseyrail and Heathrow
 Express. ``cif_to_gtfs`` writes the trains that run on some dates as a GTFS feed, with the
@@ -245,10 +245,15 @@ def cif_to_gtfs(
 ) -> Path:
     """Write the passenger trains of a CIF timetable that run on ``dates`` as a GTFS zip.
 
+    Experimental: tested on synthetic timetables only. The National Rail GTFS from
+    Transitland (``fetch("uk_rail")``) is the tested way to National Rail timetables; this
+    is the way without an API key.
+
     Parameters
     ----------
     cif
-        The timetable: the Rail Data Marketplace zip, or the ``.MCA`` / ``.CIF`` file in it.
+        The timetable: the National Rail Data Portal or Network Rail zip, or the ``.MCA`` /
+        ``.CIF`` file in it.
     out
         The GTFS zip to write.
     dates
@@ -366,7 +371,7 @@ def cif_to_gtfs(
         "feed_info.txt": [
             {
                 "feed_publisher_name": "National Rail timetable (Rail Delivery Group), converted by gtfs-access",
-                "feed_publisher_url": "https://raildata.org.uk/",
+                "feed_publisher_url": "https://opendata.nationalrail.co.uk/",
                 "feed_lang": "en",
                 "feed_start_date": f"{dates[0]:%Y%m%d}",
                 "feed_end_date": f"{dates[-1]:%Y%m%d}",

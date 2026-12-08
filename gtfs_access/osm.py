@@ -58,8 +58,11 @@ def _with_retries(ox, request, attempts: int, wait: float = 30.0):
     raise AssertionError("unreachable")
 
 
-def osm_boundary(place: str, crs=None, *, cache_folder=None) -> gpd.GeoDataFrame:
-    """The boundary of a place from OpenStreetMap's Nominatim, e.g. ``"Milano, Italia"``."""
+def osm_boundary(place: str | list[str], crs=None, *, cache_folder=None) -> gpd.GeoDataFrame:
+    """The boundary of a place from OpenStreetMap's Nominatim, e.g. ``"Milano, Italia"``.
+
+    With a list of places, one row each: ``union_all()`` gives the area they cover.
+    """
     ox = _osmnx(cache_folder)
     boundary = ox.geocode_to_gdf(place)
     boundary.attrs["attribution"] = OSM_ATTRIBUTION
@@ -88,6 +91,7 @@ def walk_network(
     dist: float | None = None,
     buffer: float = 0.0,
     network_type: str = "walk",
+    retain_all: bool = True,
     cache: str | os.PathLike | None = None,
     cache_folder: str | os.PathLike | None = None,
     attempts: int = 5,
@@ -107,6 +111,10 @@ def walk_network(
         Metres added around ``area``, so that streets just outside it count.
     network_type
         OSMnx network type: ``"walk"`` by default.
+    retain_all
+        Keep every part of the network, not only the largest connected one. A city split by
+        water can have parts that walking does not join (the Wirral and Liverpool, across
+        the Mersey), and their residents still reach their own stops.
     cache
         A GeoPackage: read the network from it if it exists, otherwise write it there.
     cache_folder
@@ -132,13 +140,19 @@ def walk_network(
                 raise ValueError("give dist with point")
             graph = _with_retries(
                 ox,
-                lambda: ox.graph_from_point(point, dist=dist, network_type=network_type),
+                lambda: ox.graph_from_point(
+                    point, dist=dist, network_type=network_type, retain_all=retain_all
+                ),
                 attempts,
             )
         elif area is not None:
             polygon = _polygon(area, buffer, crs)
             graph = _with_retries(
-                ox, lambda: ox.graph_from_polygon(polygon, network_type=network_type), attempts
+                ox,
+                lambda: ox.graph_from_polygon(
+                    polygon, network_type=network_type, retain_all=retain_all
+                ),
+                attempts,
             )
         else:
             raise ValueError("give an area, or a point and dist")

@@ -70,9 +70,9 @@ GTFS route type, pass `PTALParams(...)`.
 Walk distances come from SciPy's Dijkstra, bounded by the longest walk. All of Greater
 London (160,000 points, 540,000 street nodes) takes under two minutes on a laptop.
 
-`validation/` compares the results with TfL's published PTAL grid. On the London points the
-feed fully covers, the access index has a correlation of 0.85 with TfL's. 62% of the points
-get the same band, and 90% are within one band. See
+`validation/` compares the results with TfL's published PTAL grid, from the BODS and National
+Rail timetables. Over London, the access index has a correlation of 0.88 with TfL's. 54% of
+the points get the same band, and 87% are within one band. See
 [`validation/README.md`](validation/README.md).
 
 ## Service supply

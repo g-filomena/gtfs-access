@@ -497,3 +497,22 @@ def test_trips_cut_by_the_window_join_their_whole_pattern(tmp_path, use_shapes):
     assert len(routes) == 1  # one variant, A-B-C, not a second one B-C
     assert routes["trips"].iloc[0] == 2
     assert routes["duration"].iloc[0] == pytest.approx(20)  # T1's, the whole pattern
+
+
+def test_overlays_replace_permanent_rail_schedules():
+    from gtfs_access.gtfs import _drop_superseded_schedules
+
+    trips = pd.DataFrame(
+        {
+            "trip_id": [
+                "NG30347260518261212P",  # permanent, replaced this week by the overlay below
+                "NG30347261207261211O",
+                "NG30348260518261212P",  # permanent, no overlay
+            ]
+        }
+    )
+    with pytest.warns(UserWarning, match="1 permanent rail schedules"):
+        kept = _drop_superseded_schedules(trips)
+    assert kept["trip_id"].tolist() == ["NG30347261207261211O", "NG30348260518261212P"]
+    other = pd.DataFrame({"trip_id": ["T1", "NG30347261207261211O"]})
+    assert len(_drop_superseded_schedules(other)) == 2  # not a CIF feed: unchanged

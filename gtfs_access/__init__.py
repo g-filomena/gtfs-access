@@ -57,7 +57,7 @@ from .sources import (
 )
 from .supply import TransitSupply, build_route_stop_graph
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 __all__ = [
     "BODS_REGIONS",
