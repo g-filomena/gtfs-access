@@ -56,6 +56,15 @@ from .plot import (
     plot_ptal_surface,
     plot_surface,
 )
+from .population import (
+    ISTAT_REGIONS,
+    areal_interpolation,
+    eurostat_population,
+    ghsl_population,
+    ghsl_tiles,
+    istat_sections,
+    ons_output_areas,
+)
 from .ptal import PTAL_AM_PEAK, PTAL_BANDS, PTALParams, compute_ptal, ptal_band
 from .sources import (
     BODS_REGIONS,
@@ -65,9 +74,12 @@ from .sources import (
     bods_source,
     data_dir,
     fetch,
+    ghsl_source,
+    istat_source,
     sources_table,
 )
 from .supply import TransitSupply, build_route_stop_graph, service_profile, service_span
+from .timetable import timetable_travel_time_matrix
 
 __version__ = "0.7.0"
 
@@ -75,15 +87,17 @@ __all__ = [
     "BODS_REGIONS",
     "DataSource",
     "ISOCHRONE_LEVELS",
+    "ISTAT_REGIONS",
     "OSM_ATTRIBUTION",
+    "PTALParams",
     "PTAL_AM_PEAK",
     "PTAL_BANDS",
     "PTAL_LEVELS",
-    "PTALParams",
     "ROUTE_TYPE_MODES",
     "SOURCES",
     "TransitSupply",
     "add_waiting_times",
+    "areal_interpolation",
     "assign_nearest_node",
     "assign_values_to_grid_cells",
     "basic_route_type",
@@ -102,6 +116,7 @@ __all__ = [
     "data_dir",
     "desire_lines",
     "drop_one_stop_trips",
+    "eurostat_population",
     "expand_frequencies",
     "feed_to_gdfs",
     "fetch",
@@ -109,11 +124,16 @@ __all__ = [
     "filter_stop_times_by_window",
     "filter_trips_by_services",
     "gdfs_to_multigraph",
+    "ghsl_population",
+    "ghsl_source",
+    "ghsl_tiles",
     "gini",
     "gravity_accessibility",
     "gtfs_time_to_minutes",
     "interpolate_stop_times",
     "isochrone_grid",
+    "istat_sections",
+    "istat_source",
     "load_feeds",
     "lorenz_curve",
     "minutes_to_gtfs_time",
@@ -122,6 +142,7 @@ __all__ = [
     "multiplex_to_graph",
     "nearest_opportunity",
     "network_distances",
+    "ons_output_areas",
     "osm_boundary",
     "osm_features",
     "osm_stations",
@@ -144,6 +165,7 @@ __all__ = [
     "sources_table",
     "split_routes_at_stops",
     "stop_frequencies",
+    "timetable_travel_time_matrix",
     "travel_time_matrix",
     "travel_times",
     "validate_feed",

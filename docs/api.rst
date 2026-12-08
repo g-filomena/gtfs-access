@@ -24,6 +24,8 @@ needs a free Transitland API key in the ``TRANSITLAND_API_KEY`` environment vari
    sources_table
    data_dir
    bods_source
+   ghsl_source
+   istat_source
    DataSource
 
 OpenStreetMap
@@ -175,9 +177,32 @@ Jobs, schools or shops reachable from each place, on a multiplex network or on f
    :toctree: api/
 
    travel_time_matrix
+   timetable_travel_time_matrix
    cumulative_opportunities
    gravity_accessibility
    nearest_opportunity
+
+``travel_time_matrix`` routes on a multiplex network, with expected waits;
+``timetable_travel_time_matrix`` follows the day's timetable with RAPTOR, or with R5 through
+r5py (``pip install gtfs-access[r5]``), at every departure of a window.
+
+Population
+----------
+
+Where people live, by census area or on a grid: ISTAT census sections (Italy), ONS Output
+Areas (England and Wales), the Eurostat 1 km census grid (EU and EFTA) and the GHSL 100 m
+grid (the world). ``areal_interpolation`` moves the counts to an analysis grid. The grids
+need ``rasterio`` (``pip install gtfs-access[raster]``).
+
+.. autosummary::
+   :toctree: api/
+
+   istat_sections
+   ons_output_areas
+   eurostat_population
+   ghsl_population
+   ghsl_tiles
+   areal_interpolation
 
 Equity
 ------

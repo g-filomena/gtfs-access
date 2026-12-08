@@ -12,6 +12,25 @@
   `zonal_summary`, which averages grid values over zones by area or population.
 - New: `osm_features` gets destinations from OpenStreetMap (schools, hospitals, shops) as
   points.
+- New: `timetable_travel_time_matrix` routes on the day's timetable rather than with
+  expected waits: from each origin at every `step` minutes of a departure window, with walks
+  and up to `max_rides` rides, it gives the median travel time (and other percentiles) to
+  each destination. Its RAPTOR runs in NumPy on the walking network; `backend="r5py"` runs
+  Conveyal's R5 instead, from an OpenStreetMap extract (`pip install gtfs-access[r5]`). On
+  central Liverpool the two agree with a correlation of 0.99 and a median difference of 0.8
+  minutes (`validation/liverpool_r5.py`).
+
+### Population
+
+- New: where people live, with the source's licence and attribution in `attrs`:
+  `istat_sections` (Italy's census sections, 2021), `ons_output_areas` (England and Wales,
+  Census 2021), `eurostat_population` (the 1 km census grid of the EU and EFTA, 2021) and
+  `ghsl_population` (the 100 m GHSL grid, the world, 1975-2030), with their files in
+  `SOURCES` (`istat_sections_2021_r<NN>`, `ons_census_2021_ts001`,
+  `eurostat_population_2021`, and `ghsl_source` for each tile). The grids need `rasterio`
+  (`pip install gtfs-access[raster]`).
+- New: `areal_interpolation` moves counts from census areas to the cells of a grid, in
+  proportion to their overlap.
 
 ### Feeds
 
@@ -39,13 +58,23 @@
   closeness on the times to each node, with igraph and NetworkX in agreement.
 - Changed: the default walking speed of `build_multiplex` is 4.8 km/h, as in PTAL (it was
   4 km/h). In the multiplex notebook, the mean time from the Duomo over central Milan is
-  19.3 minutes with public transport and 34.0 on foot (20.6 and 40.8 before); without the
-  metro, travel costs still rise by 31%.
+  19.4 minutes with public transport and 34.0 on foot (20.6 and 40.8 before); without the
+  metro, travel costs still rise by 34%.
 - `multiplex_centrality` counts the `degree` of a node in neighbours, whichever way the
   edges run.
 - Changed: `mode_resilience` and `resilience_by_edge_group` measure the path costs between
   walking nodes (`sample_layer="ped"`): places, not stops, whose costs carried half a wait.
 - Fixed: a circular route lost its last segment, back to the stop where it starts.
+- Fixed: a route that serves a stop twice (a loop at the end of the line, or a return along
+  the same street) was split at one of its passages only, and lost the segments between
+  them. Routes from `load_feeds` now carry their `pattern` (their stop IDs in order), and
+  `split_routes_at_stops` places each call in turn along the line.
+- Fixed: a route variant (a short working, an express) also stopped at the stops of the
+  route's other variants that lie along its line, where it does not call: in the ATM feed,
+  9,578 segments for 7,831 calls in the morning peak. With its `pattern`, a variant stops
+  only at its own stops.
+- `split_routes_at_stops` no longer builds the segments row by row: 1.6 seconds instead of 26
+  for ATM's routes in the morning peak.
 - Fixed: a ride segment without a time (a route without duration) took its length in metres
   as minutes; it now takes the median speed of its layer.
 - `multiplex_to_graph` no longer goes row by row: 4 seconds instead of 19 on the multiplex of
@@ -67,6 +96,8 @@
 - New: a command line, `gtfs-access` (`sources`, `fetch`, `validate`, `profile`, `ptal`).
 - `fetch` retries downloads that fail on the network or the server's side, and leaves no
   partial file behind.
+- `gtfs_time_to_minutes` parses each distinct time once: reading a feed with a time window
+  takes half as long (20 seconds instead of 42 for ATM and Trenord).
 - Tests run on Linux, Windows and macOS on GitHub Actions.
 
 ## 0.6.0

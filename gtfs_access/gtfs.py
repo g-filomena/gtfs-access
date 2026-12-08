@@ -330,12 +330,16 @@ def gtfs_time_to_minutes(times):
     Accepts a string or a pandas Series; invalid values become NaN.
     """
     series = pd.Series([times]) if np.isscalar(times) or times is None else pd.Series(times)
-    parts = series.astype(str).str.strip().str.split(":", expand=True)
+    # a timetable repeats a few thousand times millions of times: parse each once
+    codes, uniques = pd.factorize(series, use_na_sentinel=True)
+    parts = pd.Series(uniques, dtype=object).astype(str).str.strip().str.split(":", expand=True)
     if parts.shape[1] != 3:
-        minutes = pd.Series(np.nan, index=series.index)
+        parsed = np.full(len(uniques), np.nan)
     else:
         parts = parts.apply(pd.to_numeric, errors="coerce")
-        minutes = parts[0] * 60 + parts[1] + parts[2] / 60
+        parsed = (parts[0] * 60 + parts[1] + parts[2] / 60).to_numpy(dtype=float)
+    parsed = np.append(parsed, np.nan)  # code -1: missing
+    minutes = pd.Series(parsed[codes], index=series.index)
     if np.isscalar(times) or times is None:
         return float(minutes.iloc[0])
     return minutes
@@ -826,6 +830,14 @@ def _route_geometries(
     )
     median_passing = per_stop.groupby(level="_variant").median()
     variants["freq"] = variants["_variant"].map(median_passing).fillna(0) / hours
+    if "whole" in trips:
+        # the stops of the variant, in order: those of its longest pattern
+        longest = (
+            trips.dropna(subset=["whole"])
+            .groupby("_variant")["whole"]
+            .agg(lambda patterns: max(patterns, key=len))
+        )
+        variants["pattern"] = variants["_variant"].map(longest.str.strip("|"))
     variants = variants.drop(columns="_variant")
     variants["geometry"] = variants["wkt"].map(load_wkt)
     return gpd.GeoDataFrame(variants.drop(columns="wkt"), geometry="geometry", crs="EPSG:4326")
@@ -874,7 +886,8 @@ def feed_to_gdfs(
     routes, stops:
         ``routes``: one row per route variant (route, direction, shape) with ``trips`` (with
         a stop in the window), ``freq`` (trips per hour past its stops: the median over
-        them), ``duration`` (mean trip minutes) and ``length``. ``stops``: one row per stop, route (and direction) with ``trips`` and
+        them), ``duration`` (mean trip minutes), ``pattern`` (its stop IDs in order,
+        joined by ``|``) and ``length``. ``stops``: one row per stop, route (and direction) with ``trips`` and
         ``freq``.
     """
     hours = window_hours(time_window)
@@ -1023,16 +1036,52 @@ def _stops_along_routes(
         else {(): stops.index.to_numpy()}
     )
 
+    patterns = routes["pattern"] if "pattern" in routes else None
     out = []
     for position, key in enumerate(route_keys.astype(str).itertuples(index=False, name=None)):
         line = routes.geometry.iloc[position]
         candidates = stops.loc[stop_groups.get(key, [])]
         near = candidates.loc[candidates.geometry.distance(line) <= max_distance]
+        pattern = patterns.iloc[position] if patterns is not None else None
+        if isinstance(pattern, str) and pattern:
+            located = dict(zip(near["stop_id"].astype(str), near.geometry, strict=False))
+            out.append(_stops_in_order(line, pattern.split("|"), located, max_distance))
+            continue
         along = sorted(
             zip(line.project(near.geometry), near["stop_id"], strict=True), key=lambda x: x[0]
         )
         out.append(_close_loop(line, along, near, max_distance))
     return out
+
+
+def _stops_in_order(line, stop_ids: list[str], located: dict, max_distance: float) -> list:
+    """The stops of a pattern along its line, each at its first passage after the last one.
+
+    Projecting each stop on the whole line would place a stop served twice (a loop, a
+    route that comes back along the same street) at one of its passages only; following
+    the pattern places each call in turn.
+    """
+    along: list[tuple[float, object]] = []
+    position = 0.0
+    for stop_id in stop_ids:
+        point = located.get(stop_id)
+        if point is None or position >= line.length:
+            continue
+        rest = substring(line, position, line.length)
+        if rest.is_empty or rest.geom_type != "LineString":
+            continue
+        reach = rest.intersection(point.buffer(max_distance))
+        pieces = [
+            piece
+            for piece in getattr(reach, "geoms", [reach])
+            if not piece.is_empty and piece.geom_type == "LineString"
+        ]
+        if not pieces:
+            continue  # passed already, or too far from the rest of the line
+        first = min(pieces, key=lambda piece: rest.project(Point(piece.coords[0])))
+        position = position + rest.project(first.interpolate(first.project(point)))
+        along.append((position, stop_id))
+    return along
 
 
 def _close_loop(line, along: list, near: gpd.GeoDataFrame, max_distance: float) -> list:
@@ -1065,8 +1114,11 @@ def split_routes_at_stops(
     its ``route_id`` (and ``direction_id`` and ``feed``, when both have them) within
     ``max_distance`` of its line, in their order along it. Without ``stops_gdf``, the
     vertices of the line stand for the stops, as in routes drawn from stop to stop
-    (``use_shapes=False``). On a circular route, the stop where it starts is also its last
-    stop; a route that passes the same stop twice elsewhere is split at its first passage.
+    (``use_shapes=False``). Routes from :func:`load_feeds` carry their ``pattern`` (the
+    stop IDs in order, joined by ``|``): their stops are placed in that order, each at its
+    first passage after the previous one, so that loops and routes that serve a stop twice
+    keep every call. Without it, each stop is placed where it is nearest to the line; on a
+    circular route, the stop where it starts is then also its last.
 
     Each segment keeps the route's columns, plus ``route_index`` (the route's position in
     ``routes_gdf``), ``seq`` (the segment's position along the route), ``from_stop`` and
@@ -1083,35 +1135,73 @@ def split_routes_at_stops(
     if stops_gdf is not None:
         along_routes = _stops_along_routes(routes, stops_gdf, max_distance)
 
-    rows: list[pd.Series] = []
-    for index, row in routes.iterrows():
-        line = row.geometry
+    has_duration = "duration" in routes
+    durations = (
+        pd.to_numeric(routes["duration"], errors="coerce").to_numpy()
+        if has_duration
+        else np.full(len(routes), np.nan)
+    )
+    parts: dict[str, list] = {
+        key: [] for key in ("route_index", "seq", "from_stop", "to_stop", "route_length")
+    }
+    parts.update(geometry=[], length=[], time=[])
+    for index, line in enumerate(routes.geometry):
         if line is None or line.is_empty or line.geom_type != "LineString":
             continue
         if along_routes is None:
             along = [(line.project(Point(xy)), None) for xy in line.coords]
         else:
             along = along_routes[index]
-        route_length = line.length
-        span = along[-1][0] - along[0][0] if along else 0.0
-        has_duration = "duration" in row and pd.notna(row["duration"]) and span > 0
-        seq = 0
-        for (start, from_stop), (end, to_stop) in zip(along[:-1], along[1:], strict=True):
-            if end - start <= 1e-6:  # stops at the same point
-                continue
-            new_row = row.copy()
-            new_row["route_index"] = index
-            new_row["seq"] = seq
-            new_row["from_stop"] = from_stop
-            new_row["to_stop"] = to_stop
-            new_row["route_length"] = route_length
-            new_row["geometry"] = substring(line, start, end)
-            new_row["length"] = end - start
-            if has_duration:
-                duration = max(float(row["duration"]), 0.5)  # 0: under a minute
-                new_row["time"] = (end - start) * duration / span
-            rows.append(new_row)
-            seq += 1
-    if not rows:
+        pairs = [
+            (start, end, from_stop, to_stop)
+            for (start, from_stop), (end, to_stop) in zip(along[:-1], along[1:], strict=True)
+            if end - start > 1e-6  # not two stops at the same point
+        ]
+        if not pairs:
+            continue
+        span = along[-1][0] - along[0][0]
+        duration = max(durations[index], 0.5)  # 0: under a minute
+        timed = has_duration and pd.notna(durations[index]) and span > 0
+        cuts = _cut_line(line, [(start, end) for start, end, _, _ in pairs])
+        for seq, ((start, end, from_stop, to_stop), piece) in enumerate(
+            zip(pairs, cuts, strict=True)
+        ):
+            parts["route_index"].append(index)
+            parts["seq"].append(seq)
+            parts["from_stop"].append(from_stop)
+            parts["to_stop"].append(to_stop)
+            parts["route_length"].append(line.length)
+            parts["geometry"].append(piece)
+            parts["length"].append(end - start)
+            parts["time"].append((end - start) * duration / span if timed else np.nan)
+    if not parts["geometry"]:
         return gpd.GeoDataFrame(columns=routes_gdf.columns, geometry="geometry", crs=routes_gdf.crs)
-    return gpd.GeoDataFrame(rows, geometry="geometry", crs=routes_gdf.crs).reset_index(drop=True)
+    attributes = pd.DataFrame(routes.drop(columns="geometry")).iloc[parts["route_index"]]
+    segments = attributes.reset_index(drop=True)
+    for key in ("route_index", "seq", "from_stop", "to_stop", "route_length"):
+        segments[key] = parts[key]
+    segments["geometry"] = parts["geometry"]
+    segments["length"] = parts["length"]
+    if not np.isnan(np.asarray(parts["time"], dtype=float)).all():
+        segments["time"] = parts["time"]
+    order = list(dict.fromkeys([*routes.columns, *segments.columns]))
+    return gpd.GeoDataFrame(segments[order], geometry="geometry", crs=routes_gdf.crs)
+
+
+def _cut_line(line: LineString, cuts: list[tuple[float, float]]) -> list[LineString]:
+    """The pieces of ``line`` between each pair of distances along it (as ``substring``)."""
+    coords = np.asarray(line.coords)[:, :2]
+    steps = np.hypot(*np.diff(coords, axis=0).T)
+    cumulative = np.r_[0.0, np.cumsum(steps)]
+
+    def point_at(distance: float) -> np.ndarray:
+        k = int(np.clip(np.searchsorted(cumulative, distance, side="right") - 1, 0, len(steps) - 1))
+        share = (distance - cumulative[k]) / steps[k] if steps[k] > 0 else 0.0
+        return coords[k] + min(max(share, 0.0), 1.0) * (coords[k + 1] - coords[k])
+
+    pieces = []
+    for start, end in cuts:
+        first = np.searchsorted(cumulative, start, side="right")
+        last = np.searchsorted(cumulative, end, side="left")
+        pieces.append(LineString(np.vstack([point_at(start), coords[first:last], point_at(end)])))
+    return pieces
