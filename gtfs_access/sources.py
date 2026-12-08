@@ -131,10 +131,84 @@ def bods_source(region: str) -> DataSource:
     )
 
 
+GHSL_ATTRIBUTION = (
+    "Schiavina M., Freire S., Carioli A., MacManus K. (2023): GHS-POP R2023A - GHS population "
+    "grid multitemporal (1975-2030). European Commission, Joint Research Centre (JRC)."
+)
+
+
+def ghsl_source(row: int, column: int, epoch: int = 2025) -> DataSource:
+    """A 1,000 km tile of the GHSL 100 m population grid (GHS-POP R2023A), for ``epoch``."""
+    name = f"GHS_POP_E{epoch}_GLOBE_R2023A_54009_100_V1_0_R{row}_C{column}"
+    base = (
+        "https://jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/GHSL/GHS_POP_GLOBE_R2023A/"
+        f"GHS_POP_E{epoch}_GLOBE_R2023A_54009_100/V1-0/tiles/"
+    )
+    return DataSource(
+        key=f"ghsl_pop_e{epoch}_r{row}_c{column}",
+        title=f"GHS-POP R2023A, residents on a 100 m grid, {epoch} (tile R{row} C{column})",
+        publisher="European Commission, Joint Research Centre",
+        page="https://human-settlement.emergency.copernicus.eu/ghs_pop2023.php",
+        licence=CC_BY_4[0],
+        licence_url=CC_BY_4[1],
+        attribution=GHSL_ATTRIBUTION,
+        filename=f"{name}.zip",
+        url=f"{base}{name}.zip",
+        coverage="A 1,000 km square of the World Mollweide projection (ESRI:54009); "
+        "residents per 100 m cell, modelled from census data and built-up areas",
+    )
+
+
+def istat_source(region: int) -> DataSource:
+    """The census sections of an Italian region (ISTAT, basi territoriali 2021)."""
+    return DataSource(
+        key=f"istat_sections_2021_r{region:02d}",
+        title=f"Basi territoriali 2021, sezioni di censimento (regione {region:02d})",
+        publisher="Istituto Nazionale di Statistica (ISTAT)",
+        page="https://www.istat.it/notizia/basi-territoriali-e-variabili-censuarie/",
+        licence=CC_BY_4[0],
+        licence_url=CC_BY_4[1],
+        attribution="Fonte: ISTAT, Basi territoriali e variabili censuarie 2021 (CC BY 4.0).",
+        filename=f"istat_R{region:02d}_21.zip",
+        url=f"https://www.istat.it/storage/cartografia/basi_territoriali/2021/R{region:02d}_21.zip",
+        coverage="The census sections of the region in WGS 84 / UTM 32N, with residents "
+        "(POP21) and households (FAM21) on 31 December 2021",
+    )
+
+
 SOURCES: dict[str, DataSource] = {
     source.key: source
     for source in [
         *(bods_source(region) for region in BODS_REGIONS),
+        *(istat_source(region) for region in range(1, 21)),
+        DataSource(
+            key="eurostat_population_2021",
+            title="Census 2021 population grid, 1 km (GEOSTAT)",
+            publisher="Eurostat, GISCO",
+            page="https://ec.europa.eu/eurostat/web/gisco/geodata/population-distribution/geostat",
+            licence=CC_BY_4[0],
+            licence_url=CC_BY_4[1],
+            attribution="© European Union, Eurostat, Census 2021 population grid (GEOSTAT).",
+            filename="eurostat_census_grid_2021_1km.tif",
+            url="https://gisco-services.ec.europa.eu/pub/population-grid/2021/v1.0/data/"
+            "raster-1k-EPSG3035.tif",
+            coverage="Residents per 1 km cell of the ETRS89-LAEA grid (EPSG:3035) in the "
+            "European Union and EFTA, 2021",
+        ),
+        DataSource(
+            key="ons_census_2021_ts001",
+            title="Census 2021, TS001: number of usual residents",
+            publisher="Office for National Statistics, through Nomis",
+            page="https://www.nomisweb.co.uk/sources/census_2021_bulk",
+            licence=OGL_V3[0],
+            licence_url=OGL_V3[1],
+            attribution="Source: Office for National Statistics licensed under the Open "
+            "Government Licence v3.0 (Census 2021).",
+            filename="census2021-ts001.zip",
+            url="https://www.nomisweb.co.uk/output/census/2021/census2021-ts001.zip",
+            coverage="Usual residents of England and Wales by Output Area, LSOA, MSOA and "
+            "local authority, 21 March 2021",
+        ),
         DataSource(
             key="milano_atm",
             title="Orari del trasporto pubblico locale nel Comune di Milano, GTFS",
@@ -231,6 +305,26 @@ SOURCES: dict[str, DataSource] = {
 }
 
 
+ONS_OUTPUT_AREAS_SOURCE = DataSource(
+    key="ons_output_areas_2021",
+    title="Output Areas (December 2021) Boundaries EW BGC (V2)",
+    publisher="Office for National Statistics, Open Geography Portal",
+    page="https://geoportal.statistics.gov.uk/",
+    licence=OGL_V3[0],
+    licence_url=OGL_V3[1],
+    attribution="Source: Office for National Statistics licensed under the Open "
+    "Government Licence v3.0. Contains OS data © Crown copyright and database right "
+    "2021.",
+    filename="ons_output_areas_2021.gpkg",
+    url="https://services1.arcgis.com/ESMARspQHYMw9BZ9/arcgis/rest/services/"
+    "OA_2021_EW_BGC_V2_RUC/FeatureServer/0/query",
+    coverage="Output Areas of England and Wales, generalised to 20 m; downloaded for "
+    "a study area by ons_output_areas",
+)
+"""The boundaries of the Output Areas, which ``ons_output_areas`` downloads for a study
+area from the ONS's feature service, a page at a time: not a single file to ``fetch``."""
+
+
 def data_dir(folder: str | os.PathLike | None = None) -> Path:
     """The folder for downloads: ``folder``, else ``$GTFS_ACCESS_DATA``, else ``./data``."""
     path = Path(folder or os.environ.get("GTFS_ACCESS_DATA") or "data")
@@ -287,7 +381,6 @@ def fetch(
         except KeyError:
             raise KeyError(f"unknown source {source!r}; known: {', '.join(SOURCES)}") from None
     path = data_dir(folder) / source.filename
-    meta = path.with_name(path.name + ".source.json")
     if path.exists() and not refresh:
         age_days = (dt.datetime.now().timestamp() - path.stat().st_mtime) / 86400
         if max_age_days is None or age_days <= max_age_days:
@@ -302,13 +395,20 @@ def fetch(
         query = urllib.parse.urlencode({source.key_param: api_key})
         request_url = f"{url}{'&' if '?' in url else '?'}{query}"
     _download(request_url, path, attempts=attempts)
+    write_record(source, path, url)
+    return path
+
+
+def write_record(source: DataSource, path: Path, url: str) -> Path:
+    """Write ``<file>.source.json`` next to ``path``: where it came from, and its licence."""
     record = {
         **source.record(),
         "url": url,
         "downloaded": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
     }
+    meta = Path(path).with_name(Path(path).name + ".source.json")
     meta.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
-    return path
+    return meta
 
 
 def sources_table(keys: list[str] | None = None) -> pd.DataFrame:

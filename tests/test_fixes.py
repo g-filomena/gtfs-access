@@ -250,3 +250,33 @@ def test_fetch_retries_and_leaves_no_partial_file(tmp_path, monkeypatch):
     path = ga.fetch(source, tmp_path)
     assert path.read_bytes() == b"data" and len(calls) == 2
     assert not list(tmp_path.glob("*.part"))
+
+
+def test_route_serving_a_stop_twice_keeps_every_call():
+    # out along y = 0 and back along y = 20; the stops between the two carriageways
+    line = LineString([(0, 0), (1000, 0), (1000, 20), (0, 20)])
+    routes = gpd.GeoDataFrame(
+        {"route_id": ["L"], "route_type": [3], "duration": [20.0], "pattern": ["A|B|C|B|A"]},
+        geometry=[line],
+        crs=CRS,
+    )
+    stops = gpd.GeoDataFrame(
+        {"stop_id": ["A", "B", "C"], "route_id": "L"},
+        geometry=[Point(0, 10), Point(500, 10), Point(1000, 10)],
+        crs=CRS,
+    )
+    segments = ga.split_routes_at_stops(routes, stops)
+    calls = list(zip(segments["from_stop"], segments["to_stop"], strict=True))
+    assert calls == [("A", "B"), ("B", "C"), ("C", "B"), ("B", "A")]
+    assert segments["length"].sum() == pytest.approx(line.length, abs=1)
+    # without the pattern, B is placed once: A-B, B-C and, as the line ends at its start, C-A
+    assert len(ga.split_routes_at_stops(routes.drop(columns="pattern"), stops)) == 3
+
+
+def test_load_feeds_gives_the_pattern_of_each_route(tmp_path):
+    path = _feed(
+        tmp_path / "pattern",
+        "T,08:00:00,08:00:00,A,1\nT,08:05:00,08:05:00,B,2\nT,08:10:00,08:10:00,C,3\n",
+    )
+    routes, _ = ga.load_feeds([path], crs=CRS, time_window=("08:00:00", "09:00:00"))
+    assert routes["pattern"].tolist() == ["A|B|C"]

@@ -93,3 +93,45 @@ central London and around the big stations, ours is lower.
   frequency at that access point. Here each GTFS stop is an access point.
 - **The Elizabeth line.** Its core, through central London, opened in 2022; the 2015 grid
   cannot count it.
+
+# Timetable routing: RAPTOR against R5
+
+`liverpool_r5.py` compares the RAPTOR of `timetable_travel_time_matrix` with Conveyal's R5,
+through r5py (`backend="r5py"`), on the same timetable and the same places:
+
+- the 112 cells of 500 m within 3 km of Liverpool's city centre, on both sides of the
+  Mersey, as origins and destinations;
+- the Bus Open Data Service feed for the North West (`fetch("bods_north_west")`), on
+  Wednesday 16 December 2026;
+- departures every minute from 08:00 to 09:00, up to four rides, 60 minutes at most,
+  walking at 4.8 km/h, a minute to board;
+- for RAPTOR, the OpenStreetMap walking network within 7 km (OSMnx); for R5, its own
+  network, built from BBBike's OpenStreetMap extract of Liverpool.
+
+```bash
+pip install -e ".[osm,r5]"   # and Java 21
+python validation/liverpool_r5.py DATA Liverpool.osm.pbf OUTPUT
+```
+
+## Results
+
+| Percentile over the departures | Pairs | RAPTOR − R5, mean | Median absolute difference | 90th percentile | r |
+| --- | --- | --- | --- | --- | --- |
+| 25th | 11,268 | +1.20 min | 0.88 min | 3.69 min | 0.989 |
+| 50th (`time`) | 10,878 | +1.07 min | 0.80 min | 3.42 min | 0.990 |
+| 75th | 10,468 | +0.96 min | 0.76 min | 3.17 min | 0.991 |
+
+395 pairs are within 60 minutes for R5 only, and 226 for RAPTOR only, all near the limit.
+RAPTOR took 68 seconds, R5 41 (once its network was built), on a 72-core server.
+
+## Why the two differ
+
+- **Whole minutes.** R5 reports whole minutes, rounded down; RAPTOR's times are exact,
+  which accounts for about half a minute of the mean difference.
+- **Walk network.** R5 walks on the network it builds from the extract, RAPTOR on OSMnx's
+  walking network; the difference grows with the walks of a trip.
+- **Placing points.** Both place a point on its nearest street and walk the rest. An
+  earlier version of RAPTOR took the nearest street node instead, and was 1-2 minutes
+  slower on short trips; one that placed points on the network's islands (a footpath cut
+  off at the edge of the download) left six cells unable to reach anything. Both were
+  fixed by this comparison.

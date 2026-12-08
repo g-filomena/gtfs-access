@@ -1,0 +1,124 @@
+import zipfile
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+import pytest
+from shapely.geometry import Point, box
+
+import gtfs_access as ga
+import gtfs_access.population as gp
+
+CRS = "EPSG:32632"
+
+
+def _cells(xs, ys, size, crs=CRS):
+    return gpd.GeoDataFrame(
+        geometry=[box(x, y, x + size, y + size) for y in ys for x in xs], crs=crs
+    )
+
+
+def test_areal_interpolation_keeps_the_counts():
+    # two areas of 100 people each, a grid that covers the first whole and half the second
+    areas = gpd.GeoDataFrame(
+        {"population": [100, 100]},
+        geometry=[box(0, 0, 200, 200), box(200, 0, 400, 200)],
+        crs=CRS,
+    )
+    grid = _cells([0, 100, 200], [0, 100], 100)
+    out = ga.areal_interpolation(areas, grid)
+    assert out["population"].sum() == pytest.approx(150)
+    assert out["population"].tolist() == pytest.approx([25, 25, 25, 25, 25, 25])
+    assert out.index.equals(grid.index)
+
+
+def test_areal_interpolation_needs_metres():
+    areas = gpd.GeoDataFrame({"population": [1]}, geometry=[box(9, 45, 9.1, 45.1)], crs=4326)
+    with pytest.raises(ValueError, match="projected"):
+        ga.areal_interpolation(areas, areas)
+
+
+def test_ghsl_tiles_of_milan_and_liverpool():
+    assert ga.ghsl_tiles(Point(9.19, 45.46).buffer(0.01)) == [(4, 19)]
+    assert ga.ghsl_tiles(Point(-2.98, 53.41).buffer(0.01)) == [(3, 18)]
+    # the tiles meet at x = -41 km, about 0.6 degrees west of Greenwich in London
+    assert ga.ghsl_tiles(box(-0.5, 51.3, 0.3, 51.7)) == [(3, 19)]
+    assert ga.ghsl_tiles(box(-1.0, 51.3, 0.3, 51.7)) == [(3, 18), (3, 19)]
+
+
+def test_istat_sections_from_the_region_file(tmp_path):
+    x, y = 500_000, 5_000_000
+    sections = gpd.GeoDataFrame(
+        {
+            "SEZ21": [1, 2, 3, 8888888],
+            "SEZ21_ID": [1, 2, 3, 151468888888],
+            "PRO_COM": 15146,
+            "POP21": [10, 20, 30, 8545],
+            "FAM21": [4, 8, 12, 8000],
+        },
+        geometry=[
+            box(x, y, x + 100, y + 100),
+            box(x + 100, y, x + 200, y + 100),
+            box(x + 5000, y, x + 5100, y + 100),
+            box(x + 150, y + 40, x + 160, y + 50),  # the residents of no fixed abode
+        ],
+        crs=CRS,
+    )
+    shp = tmp_path / "shp"
+    shp.mkdir()
+    sections.to_file(shp / "R03_21_WGS84.shp")
+    with zipfile.ZipFile(tmp_path / "istat_R03_21.zip", "w") as archive:
+        for file in shp.iterdir():
+            archive.write(file, f"SHP/{file.name}")
+    area = gpd.GeoSeries([box(500_000, 5_000_000, 500_300, 5_000_100)], crs=CRS)
+    out = ga.istat_sections(area, "Lombardia", folder=tmp_path)
+    assert out["SEZ21_ID"].tolist() == [1, 2]
+    assert out["population"].tolist() == [10, 20]
+    assert "ISTAT" in out.attrs["attribution"]
+
+
+def test_ons_output_areas_join_the_census_counts(tmp_path, monkeypatch):
+    boundaries = gpd.GeoDataFrame(
+        {"OA21CD": ["E1", "E2"], "LSOA21CD": "L", "LSOA21NM": "Liverpool 001A"},
+        geometry=[box(-3.0, 53.40, -2.99, 53.41), box(-2.99, 53.40, -2.98, 53.41)],
+        crs=4326,
+    )
+    monkeypatch.setattr(gp, "_output_area_boundaries", lambda area, folder: boundaries)
+    counts = pd.DataFrame(
+        {
+            "date": 2021,
+            "geography": ["E1", "E2"],
+            "geography code": ["E1", "E2"],
+            "Residence type: Total; measures: Value": [250, 300],
+        }
+    )
+    with zipfile.ZipFile(tmp_path / "census2021-ts001.zip", "w") as archive:
+        archive.writestr("census2021-ts001-oa.csv", counts.to_csv(index=False))
+    out = ga.ons_output_areas(box(-3.0, 53.40, -2.98, 53.41), crs=27700, folder=tmp_path)
+    assert out["population"].tolist() == [250, 300]
+    assert out.crs.to_epsg() == 27700
+
+
+def test_eurostat_population_reads_the_cells_of_the_area(tmp_path):
+    rasterio = pytest.importorskip("rasterio")
+    from rasterio.transform import from_origin
+
+    values = np.array([[0, 5, 10], [20, -1, 40]], dtype="float32")
+    with rasterio.open(
+        tmp_path / "eurostat_census_grid_2021_1km.tif",
+        "w",
+        driver="GTiff",
+        width=3,
+        height=2,
+        count=1,
+        dtype="float32",
+        crs="EPSG:3035",
+        transform=from_origin(4_000_000, 2_502_000, 1000, 1000),
+        nodata=-1,
+    ) as raster:
+        raster.write(values, 1)
+    area = gpd.GeoSeries([box(4_000_000, 2_500_000, 4_003_000, 2_502_000)], crs=3035)
+    out = ga.eurostat_population(area.buffer(-10), folder=tmp_path)
+    # the empty cell and the one without data are left out
+    assert sorted(out["population"]) == [5, 10, 20, 40]
+    assert out.geometry.area.tolist() == pytest.approx([1e6] * 4)

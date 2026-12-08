@@ -13,7 +13,9 @@ Public transport accessibility from GTFS feeds, with GeoDataFrames in and out:
 - **multiplex networks**: the walking network plus one layer per mode, with travel times,
   isochrones, centrality and resilience measures;
 - **accessibility to opportunities**: jobs, schools or shops within reach of each place,
-  cumulative or weighted by time, and how evenly they are shared (Lorenz, Gini, Palma);
+  on the multiplex network or on the day's timetable (RAPTOR, or R5), cumulative or
+  weighted by time, and how evenly they are shared among the people who live there
+  (Lorenz, Gini, Palma);
 - **open data**: timetables, boundaries and walking networks downloaded with their licences,
   and maps of the results as smoothed surfaces.
 
@@ -23,13 +25,16 @@ Public transport accessibility from GTFS feeds, with GeoDataFrames in and out:
 pip install gtfs-access
 ```
 
-It needs Python 3.10+, with pandas, GeoPandas, Shapely, NetworkX, SciPy and Matplotlib. Two
-extras:
+It needs Python 3.10+, with pandas, GeoPandas, Shapely, NetworkX, SciPy and Matplotlib.
+Extras:
 
 - `pip install gtfs-access[osm]` adds OSMnx, for walking networks, boundaries and stations
   from OpenStreetMap;
 - `pip install gtfs-access[igraph]` adds igraph, which `multiplex_centrality` uses to compute
-  betweenness and closeness much faster.
+  betweenness and closeness much faster;
+- `pip install gtfs-access[raster]` adds rasterio, for the population grids;
+- `pip install gtfs-access[r5]` adds r5py, to route on the timetable with R5 (it needs Java
+  21) as well as with gtfs-access's own RAPTOR.
 
 ## Data
 
@@ -45,6 +50,10 @@ time. `sources_table()` lists them all:
 | `naptan` | Stops and stations of Great Britain | OGL v3 |
 | `ons_combined_authorities` | Boundaries of England's combined authorities | OGL v3 |
 | `tfl_ptal_2015` | TfL's PTAL, every 100 m over London | OGL v2 |
+| `istat_sections_2021_r<NN>` | Census sections of an Italian region, with residents (2021) | CC BY 4.0 |
+| `ons_census_2021_ts001` | Residents of England and Wales by Output Area (Census 2021) | OGL v3 |
+| `eurostat_population_2021` | Residents on a 1 km grid, EU and EFTA (Census 2021) | CC BY 4.0 |
+| `ghsl_pop_e<year>_r<row>_c<col>` | Residents on a 100 m grid, the world (GHS-POP, JRC) | CC BY 4.0 |
 
 `uk_rail` needs a free API key from [Transitland](https://www.transit.land), in the
 `TRANSITLAND_API_KEY` environment variable; the others need no account. `walk_network`,
@@ -165,7 +174,7 @@ with a warning. Each route has its own stop nodes, its rides run one way, in the
 direction, and the expected wait (half the headway) is counted once per ride.
 
 These measures describe the structure of the network, with expected waits in place of a
-timetable. For timetable routing, use R5 or OpenTripPlanner.
+timetable; `timetable_travel_time_matrix` follows the timetable itself (below).
 
 ## Accessibility to opportunities
 
@@ -180,8 +189,31 @@ ga.nearest_opportunity(matrix, origins=cells)
 ```
 
 With a column of counts (jobs at each workplace), pass `destinations` and `opportunities`.
-`lorenz_curve`, `gini` and `palma_ratio` measure how evenly the result is shared, weighted by
-population if given; `zonal_summary` averages a grid over wards or census areas.
+
+`timetable_travel_time_matrix` routes on the day's timetable instead, as journey planners
+do: leaving every few minutes of a window, with walks and up to `max_rides` rides, it gives
+the median travel time (and other percentiles) to each destination. It runs RAPTOR on the
+walking network, or R5 through r5py with `backend="r5py"` and an OpenStreetMap extract. On
+central Liverpool, the two agree with a correlation of 0.99 and a median difference of 0.8
+minutes ([`validation/README.md`](validation/README.md)):
+
+```python
+matrix = ga.timetable_travel_time_matrix(
+    feeds, nodes, edges, cells, schools, departure="08:00:00", window=60, step=5
+)
+```
+
+People live where the census counts them: `istat_sections`, `ons_output_areas`,
+`eurostat_population` and `ghsl_population` get the residents of an area, and
+`areal_interpolation` moves them to the grid. `lorenz_curve`, `gini` and `palma_ratio`
+measure how evenly accessibility is shared, weighted by population; `zonal_summary`
+averages a grid over wards or census areas.
+
+```python
+sections = ga.istat_sections(area, "Lombardia", crs=CRS)
+cells["population"] = ga.areal_interpolation(sections, cells)["population"]
+ga.gini(access["within_20"], weights=cells["population"])
+```
 
 ## Command line
 
