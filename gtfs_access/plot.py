@@ -95,21 +95,46 @@ def _cell_size(grid) -> float:
 
 
 def _raster(grid, column: str, fill_value: float | None, cell: float | None = None):
-    """Cell values on a regular raster, from the centroids of a square grid (or its points)."""
+    """Cell values on a regular raster, and the raster's step.
+
+    A square grid (or a regular grid of points) maps one cell to one pixel. Other grids,
+    such as the hexagons of ``isochrone_grid``, are sampled at half their cell size: each
+    pixel takes the value of the nearest cell centre, within the cell.
+    """
     centroids = grid.geometry.centroid
     cell = cell or _cell_size(grid)
-    x0, y0 = centroids.x.min(), centroids.y.min()
-    cols = np.rint((centroids.x - x0) / cell).astype(int).to_numpy()
-    rows = np.rint((centroids.y - y0) / cell).astype(int).to_numpy()
-    values = np.full((rows.max() + 1, cols.max() + 1), np.nan)
-    values[rows, cols] = grid[column].to_numpy(dtype=float)
-    covered = np.zeros(values.shape, dtype=bool)
-    covered[rows, cols] = True
+    cx, cy = centroids.x.to_numpy(), centroids.y.to_numpy()
+    x0, y0 = cx.min(), cy.min()
+    fx, fy = (cx - x0) / cell, (cy - y0) / cell
+    data = grid[column].to_numpy(dtype=float)
+    on_lattice = max(np.abs(fx - np.rint(fx)).max(), np.abs(fy - np.rint(fy)).max()) < 0.25
+    if on_lattice:
+        cols, rows = np.rint(fx).astype(int), np.rint(fy).astype(int)
+        values = np.full((rows.max() + 1, cols.max() + 1), np.nan)
+        values[rows, cols] = data
+        covered = np.zeros(values.shape, dtype=bool)
+        covered[rows, cols] = True
+        step = cell
+    else:
+        step = cell / 2
+        west, south, east, north = grid.total_bounds
+        xs = np.arange(west + step / 2, east, step)
+        ys = np.arange(south + step / 2, north, step)
+        px, py = np.meshgrid(xs, ys)
+        # within a cell: half the side of a square, the circumradius of a hexagon
+        distance, nearest = cKDTree(np.column_stack([cx, cy])).query(
+            np.column_stack([px.ravel(), py.ravel()]), distance_upper_bound=0.65 * cell
+        )
+        covered = np.isfinite(distance).reshape(px.shape)
+        values = np.full(px.size, np.nan)
+        values[covered.ravel()] = data[nearest[covered.ravel()]]
+        values = values.reshape(px.shape)
+        x0, y0 = xs[0], ys[0]
     if fill_value is not None:
         values = np.where(np.isnan(values), fill_value, values)
-    xs = x0 + np.arange(values.shape[1]) * cell
-    ys = y0 + np.arange(values.shape[0]) * cell
-    return xs, ys, values, covered
+    xs = x0 + np.arange(values.shape[1]) * step
+    ys = y0 + np.arange(values.shape[0]) * step
+    return xs, ys, values, covered, step
 
 
 def plot_surface(
@@ -141,8 +166,9 @@ def plot_surface(
     Parameters
     ----------
     grid
-        Square grid cells with ``column`` (``create_square_grid`` output), or the points of a
-        regular grid, such as TfL's PTAL grid.
+        Grid cells with ``column``: squares (``create_square_grid``), hexagons
+        (``create_hex_grid``, the default of ``isochrone_grid``), or the points of a regular
+        grid, such as TfL's PTAL grid.
     levels
         Band edges, increasing. Values below the first are not drawn; values above the last
         are drawn with the colour of the last band if ``extend`` is ``"max"`` or ``"both"``.
@@ -171,7 +197,8 @@ def plot_surface(
         fig = ax.figure
     ax.set_facecolor(page)
 
-    xs, ys, values, covered = _raster(grid, column, fill_value, cell_size)
+    xs, ys, values, covered, step = _raster(grid, column, fill_value, cell_size)
+    sigma = sigma * (cell_size or _cell_size(grid)) / step  # sigma counts cells, not pixels
     known = ~np.isnan(values)
     weight = gaussian_filter(known.astype(float), sigma)
     smooth = gaussian_filter(np.where(known, values, 0.0), sigma)

@@ -44,6 +44,7 @@ def travel_times(
     cutoff: float | None = None,
     layer: str | None = "ped",
     node_id: str = "m_nodeID",
+    to_origins: bool = False,
 ) -> gpd.GeoDataFrame:
     """Shortest travel time from the nearest origin to every node of a network.
 
@@ -60,12 +61,15 @@ def travel_times(
         :func:`build_multiplex`; ``time`` leaves them out.
     cutoff:
         Longest time computed (minutes); nodes farther away get NaN.
+    to_origins:
+        Times from every node *to* the nearest origin instead. Rides run one way, so the
+        two differ where routes take different streets in each direction.
 
     Returns
     -------
     geopandas.GeoDataFrame
-        A copy of ``nodes_gdf`` with ``time``: minutes from the nearest origin (NaN if not
-        reached). The network is undirected, so these are also the times *to* the origins.
+        A copy of ``nodes_gdf`` with ``time``: minutes from the nearest origin (or to it),
+        NaN if not reached.
     """
     sources = _origin_nodes(nodes_gdf, origins, node_id=node_id, layer=layer)
     reach = network_distances(
@@ -75,6 +79,7 @@ def travel_times(
         cutoff=np.inf if cutoff is None else cutoff,
         node_id=node_id,
         weight=weight,
+        reverse=to_origins,
     )
     times = reach.groupby("target")["distance"].min()
     out = nodes_gdf.copy()
@@ -94,6 +99,7 @@ def isochrone_grid(
     cutoff: float | None = None,
     layer: str | None = "ped",
     node_id: str = "m_nodeID",
+    to_origins: bool = False,
 ) -> gpd.GeoDataFrame:
     """Travel time from the nearest origin, averaged over the ``layer`` nodes of each grid cell.
 
@@ -104,7 +110,14 @@ def isochrone_grid(
     if shape not in {"hex", "square"}:
         raise ValueError("shape must be 'hex' or 'square'")
     times = travel_times(
-        nodes_gdf, edges_gdf, origins, weight=weight, cutoff=cutoff, layer=layer, node_id=node_id
+        nodes_gdf,
+        edges_gdf,
+        origins,
+        weight=weight,
+        cutoff=cutoff,
+        layer=layer,
+        node_id=node_id,
+        to_origins=to_origins,
     )
     if layer is not None and "layer" in times.columns:
         times = times.loc[times["layer"].eq(layer)]

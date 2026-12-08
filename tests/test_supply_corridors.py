@@ -85,7 +85,9 @@ def test_route_stop_graph(tmp_path):
     assert ab.loc[ab["stop_id"].eq("A"), "time"].iloc[0] == pytest.approx(5)
     stops = supply.stops.set_index("stop_id")
     assert stops.loc["B", "mode"] == "tram"  # tram ranks above bus
-    assert stops.loc["B", "dep_per_hour"] == pytest.approx(4)  # T0 x2, T1 x1, B x1
+    # T0 x2 and B x1; T1 ends at B, where nobody boards it
+    assert stops.loc["B", "dep_per_hour"] == pytest.approx(3)
+    assert rs.loc[("T", "1", "B"), "departures"] == 0
     assert str(supply.stops.crs) == "EPSG:3003"
     assert supply.route_stops.crs == supply.rides.crs == supply.stops.crs
     assert supply.rides.geometry.length.gt(0).all()  # straight lines between the two stops
@@ -167,7 +169,7 @@ def test_multiplex_links_stops_only_within_max_distance():
     assert links["length"].tolist() == pytest.approx([10, 30])
     ped_ids = nodes.loc[nodes["layer"] == "ped"].set_index("nodeID")["m_nodeID"]
     assert links["u"].tolist() == [ped_ids[0], ped_ids[1]]
-    assert links["time"].iloc[0] == pytest.approx(10 * 60 / 4000)
+    assert links["time"].iloc[0] == pytest.approx(10 * 60 / 4800)
 
     _, edges_all = build_multiplex(ped_nodes, ped_edges, routes, max_link_distance=None)
     assert (edges_all["layer"] == "inter_layer").sum() == 3

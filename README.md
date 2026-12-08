@@ -12,6 +12,8 @@ Public transport accessibility from GTFS feeds, with GeoDataFrames in and out:
   lines;
 - **multiplex networks**: the walking network plus one layer per mode, with travel times,
   isochrones, centrality and resilience measures;
+- **accessibility to opportunities**: jobs, schools or shops within reach of each place,
+  cumulative or weighted by time, and how evenly they are shared (Lorenz, Gini, Palma);
 - **open data**: timetables, boundaries and walking networks downloaded with their licences,
   and maps of the results as smoothed surfaces.
 
@@ -50,6 +52,11 @@ time. `sources_table()` lists them all:
 
 Feeds cover a few weeks or months at a time, so a fixed date falls outside them sooner or
 later. `common_service_date` picks a weekday on which all of them run their full service.
+
+`validate_feed` lists what in a feed the analyses would miss or get wrong: stops without
+coordinates, trips of services that never run, times going back, shapes far from the stops.
+Reading a feed fills the times left blank at stops that are not timepoints, and turns the
+trips of `frequencies.txt` (run every few minutes) into one trip per departure.
 
 ## PTAL
 
@@ -118,6 +125,9 @@ supply.route_stops  # GeoDataFrame: one node per route, direction and stop, with
 supply.rides        # GeoDataFrame: ride edges between consecutive stops, median minutes
 ```
 
+`service_profile` counts the trips through the day by mode or route, and `service_span`
+gives the first and last trip of each route.
+
 `read_feed` with a `time_window` reads only the stop times in it, so large feeds fit in
 memory. `feed_to_gdfs` and `load_feeds` select a service day by `weekday`, `date` or
 `service_ids`. They return:
@@ -151,11 +161,36 @@ fig, ax = ga.plot_isochrones(grid)
 
 `build_multiplex` splits the routes at their stops and links each stop on foot to the nearest
 street node within `max_link_distance` (50 m by default). Stops farther away stay unlinked,
-with a warning. Each route has its own stop nodes, and the expected wait (half the headway) is
-counted once per ride.
+with a warning. Each route has its own stop nodes, its rides run one way, in the route's
+direction, and the expected wait (half the headway) is counted once per ride.
 
-These measures describe the structure of the network. For timetable routing, use R5 or
-OpenTripPlanner.
+These measures describe the structure of the network, with expected waits in place of a
+timetable. For timetable routing, use R5 or OpenTripPlanner.
+
+## Accessibility to opportunities
+
+```python
+schools = ga.osm_features(area, {"amenity": "school"}, CRS)  # or jobs, with their counts
+cells = ga.create_square_grid(nodes, side_length=250, study_area=area)
+matrix = ga.travel_time_matrix(m_nodes, m_edges, cells, schools, cutoff=45)  # minutes
+
+ga.cumulative_opportunities(matrix, thresholds=(15, 30, 45), origins=cells)
+ga.gravity_accessibility(matrix, half_life=15, origins=cells)  # 0.5 ** (minutes / 15)
+ga.nearest_opportunity(matrix, origins=cells)
+```
+
+With a column of counts (jobs at each workplace), pass `destinations` and `opportunities`.
+`lorenz_curve`, `gini` and `palma_ratio` measure how evenly the result is shared, weighted by
+population if given; `zonal_summary` averages a grid over wards or census areas.
+
+## Command line
+
+```bash
+gtfs-access sources                       # the open data sources and their licences
+gtfs-access validate milano_atm           # a source key, or a GTFS zip or folder
+gtfs-access profile feed.zip --span       # first and last trip of each route
+gtfs-access ptal --place "Milano, Lombardia, Italia" --feeds milano_atm lombardia_trenord     --out ptal.gpkg --map ptal.png        # needs the [osm] extra
+```
 
 ## Documentation
 

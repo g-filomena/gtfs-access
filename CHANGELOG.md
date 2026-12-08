@@ -1,5 +1,74 @@
 # Changelog
 
+## 0.7.0
+
+### Accessibility and equity
+
+- New: `travel_time_matrix` gives the minutes from each origin to each destination (grid
+  cells, schools, workplaces) on a multiplex network or on foot, with the walk at both
+  ends; `cumulative_opportunities`, `gravity_accessibility` (a negative exponential with a
+  half-life in minutes) and `nearest_opportunity` turn it into accessibility measures.
+- New: `lorenz_curve`, `gini` and `palma_ratio`, weighted by population if given, and
+  `zonal_summary`, which averages grid values over zones by area or population.
+- New: `osm_features` gets destinations from OpenStreetMap (schools, hospitals, shops) as
+  points.
+
+### Feeds
+
+- New: `frequencies.txt` is read. Its trips run every few minutes between two times and
+  were counted once; `read_feed` and `feed_to_gdfs` now turn each into one trip per
+  departure (`expand_frequencies`), and a time window keeps the copies that fall in it.
+- New: times left blank at stops that are not timepoints are interpolated between the
+  timed stops of the trip, by `shape_dist_traveled` when given
+  (`interpolate_stop_times`). Those stops lost their services before.
+- New: `validate_feed` lists what in a feed the analyses would miss or get wrong.
+- New: `service_profile` (trips through the day, by mode or route, starting or in
+  service) and `service_span` (first and last trip of each route).
+- New: `minutes_to_gtfs_time`.
+- Fixed: `common_service_date` failed with feeds that had all ended (an archive); it now
+  takes their own dates, and says when the feeds do not overlap.
+- Fixed: a `stops.txt` without `stop_name` raised a `KeyError`.
+
+### Multiplex networks
+
+- Changed: rides run one way, from a stop to the next (`oneway`): a route was taken in both
+  directions, and a one-way line, or one that takes other streets on the way back, could be
+  ridden backwards. `network_distances`, `travel_times` and `isochrone_grid` follow the
+  direction (`to_origins=True` gives the times to the origins); `multiplex_to_graph` builds a
+  directed graph, and `multiplex_centrality` measures directed betweenness and, as NetworkX,
+  closeness on the times to each node, with igraph and NetworkX in agreement.
+- Changed: the default walking speed of `build_multiplex` is 4.8 km/h, as in PTAL (it was
+  4 km/h). In the multiplex notebook, the mean time from the Duomo over central Milan is
+  19.3 minutes with public transport and 34.0 on foot (20.6 and 40.8 before); without the
+  metro, travel costs still rise by 31%.
+- `multiplex_centrality` counts the `degree` of a node in neighbours, whichever way the
+  edges run.
+- Changed: `mode_resilience` and `resilience_by_edge_group` measure the path costs between
+  walking nodes (`sample_layer="ped"`): places, not stops, whose costs carried half a wait.
+- Fixed: a circular route lost its last segment, back to the stop where it starts.
+- Fixed: a ride segment without a time (a route without duration) took its length in metres
+  as minutes; it now takes the median speed of its layer.
+- `multiplex_to_graph` no longer goes row by row: 4 seconds instead of 19 on the multiplex of
+  central Milan (32,000 nodes, 50,000 edges); `gdfs_to_multigraph` neither.
+
+### Service supply
+
+- Fixed: `build_route_stop_graph` ignored windows across midnight and trips after 24:00, and
+  counted at a terminus the trips that end there as departures. Given a path, it reads only
+  the window (and the hour after it) of the feed.
+
+### Maps
+
+- Fixed: `plot_isochrones` and `plot_surface` drew hexagonal grids, the default of
+  `isochrone_grid`, with cells lost or out of place; they are now sampled on a regular raster.
+
+### Other
+
+- New: a command line, `gtfs-access` (`sources`, `fetch`, `validate`, `profile`, `ptal`).
+- `fetch` retries downloads that fail on the network or the server's side, and leaves no
+  partial file behind.
+- Tests run on Linux, Windows and macOS on GitHub Actions.
+
 ## 0.6.0
 
 ### Data
