@@ -118,6 +118,7 @@ def read_feed(
     *,
     time_window: TimeWindow | None = None,
     require_core_tables: bool = True,
+    shapes: bool = True,
 ) -> dict[str, pd.DataFrame]:
     """Read a GTFS ZIP archive or unzipped GTFS folder.
 
@@ -131,6 +132,9 @@ def read_feed(
         fit in memory. Results in that window are the same as with the whole feed.
     require_core_tables:
         If ``True``, raise an error when routes, trips, stops or stop_times are missing.
+    shapes:
+        If ``False``, ``shapes.txt`` is not read and ``shapes`` is empty: it is often the
+        largest table (millions of points in a national feed).
 
     Returns
     -------
@@ -152,6 +156,8 @@ def read_feed(
 
     feed = {
         table: _read_table(source, table, keep_stop_times if table == "stop_times" else None)
+        if shapes or table != "shapes"
+        else pd.DataFrame()
         for table in GTFS_TABLES
     }
 
@@ -382,6 +388,35 @@ def _with_trip_durations(trips: pd.DataFrame, stop_times: pd.DataFrame) -> pd.Da
     return _with_whole_patterns(trips, ordered)
 
 
+CIF_TRIP_ID = r"^[A-Z]?([A-Z]\d{5})\d{12}([PONC])$"
+"""Trip IDs made from a CIF schedule: train UID, start and end dates, STP indicator."""
+
+
+def _drop_superseded_schedules(trips: pd.DataFrame) -> pd.DataFrame:
+    """Drop the permanent schedules of trains that run an overlay on the same date.
+
+    In the National Rail timetable (CIF) a short-term overlay (STP ``O``, or a new schedule
+    ``N``) replaces, on its dates, the permanent schedule (``P``) of the same train. Feeds
+    converted from it can keep both, which doubles the trains on those dates. ``trips`` are
+    those running on one date; their IDs must all follow ``CIF_TRIP_ID``, or nothing changes.
+    """
+    if trips.empty:
+        return trips
+    parts = trips["trip_id"].astype(str).str.extract(CIF_TRIP_ID)
+    if parts[0].isna().any():
+        return trips
+    uid, stp = parts[0], parts[1]
+    overlaid = stp.isin(["O", "N"]).groupby(uid).transform("any")
+    superseded = overlaid & stp.eq("P")
+    if superseded.any():
+        warnings.warn(
+            f"{int(superseded.sum())} permanent rail schedules replaced by overlays on the "
+            "same date were dropped",
+            stacklevel=4,
+        )
+    return trips.loc[~superseded]
+
+
 def _pattern_keys(trips: pd.DataFrame) -> list[str]:
     return [key for key in ("route_id", "direction_id", "shape_id") if key in trips.columns]
 
@@ -594,6 +629,9 @@ def feed_to_gdfs(
         trips, stop_times, _service_ids(feed, service_ids, weekday, date)
     )
     trips, stop_times = _filter_trips_by_id_patterns(trips, stop_times, trip_id_patterns)
+    if date is not None:
+        trips = _drop_superseded_schedules(trips)
+        stop_times = stop_times.loc[stop_times["trip_id"].isin(trips["trip_id"])]
 
     route_columns = [
         column
@@ -671,7 +709,7 @@ def load_feeds(
     stops: list[gpd.GeoDataFrame] = []
     for index, (path, name) in enumerate(zip(paths, feed_names, strict=True)):
         feed_routes, feed_stops = feed_to_gdfs(
-            read_feed(path, time_window=time_window),
+            read_feed(path, time_window=time_window, shapes=use_shapes),
             crs=crs,
             time_window=time_window,
             weekday=weekday,

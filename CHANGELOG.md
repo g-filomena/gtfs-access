@@ -1,20 +1,30 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
 ### Data
 
 - New: `fetch` downloads open feeds once (`SOURCES`: the Bus Open Data Service by region,
-  ATM Milan, Trenord, National Rail through Transitland, NaPTAN, TfL's 2015 PTAL grid) and
+  ATM Milan, Trenord, National Rail through Transitland, NaPTAN, the ONS combined
+  authorities, TfL's 2015 PTAL grid) and
   records next to each file its URL, publisher, licence and attribution. `sources_table`
   lists them. A source that needs a free API key reads it from an environment variable
   (`TRANSITLAND_API_KEY` for `uk_rail`) and never writes it to disk.
 - New: `walk_network`, `osm_boundary` and `osm_stations` get walking networks, boundaries and
   stations from OpenStreetMap through OSMnx (`pip install gtfs-access[osm]`), retrying on
-  other Overpass servers when one is busy, with a GeoPackage cache.
+  other Overpass servers when one is busy, with a GeoPackage cache. `osm_boundary` takes a
+  list of places too. `walk_network` keeps every part of the network (`retain_all=True`):
+  OSMnx's default keeps only the largest connected one, and drops, say, the Wirral, which
+  walking does not join to Liverpool.
+- New: `read_feed(shapes=False)` leaves out `shapes.txt`, often the largest table (9 million
+  points in the national rail feed); `load_feeds(use_shapes=False)` uses it.
 - New: `cif_to_gtfs` turns the National Rail timetable (CIF) into GTFS for given dates,
   with short-term cancellations and overlays, and the stations placed by NaPTAN
-  (`rail_stations_from_naptan`).
+  (`rail_stations_from_naptan`). Experimental: tested on synthetic timetables only.
+- Fixed: in feeds converted from the National Rail timetable, a train with a short-term
+  overlay ran twice on the overlay's dates, as its permanent schedule too (1,536 of 23,144
+  trains on 9 December 2026 in the Transitland feed). With a `date`, the permanent schedule
+  is dropped when trip IDs follow the CIF pattern (`CIF_TRIP_ID`).
 - Fixed: shapes far from a feed's stops lost their routes from the multiplex network. When
   their degrees were converted as if they were metres of a projected system, as in the
   current ATM feed (Monte Mario, EPSG:3003, putting Milan near 0°N 4°W), the conversion is

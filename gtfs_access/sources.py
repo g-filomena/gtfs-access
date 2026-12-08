@@ -179,18 +179,38 @@ SOURCES: dict[str, DataSource] = {
             publisher="National Rail Enquiries timetable, converted into GTFS by Interline "
             "(Transitland)",
             page="https://www.transit.land/feeds/f-uk~rail",
-            licence="Redistribution, derived products and commercial use allowed, with "
-            "attribution (Transitland feed record)",
-            licence_url="https://www.transit.land/feeds/f-uk~rail",
-            attribution="Powered by National Rail Enquiries.",
+            licence="NRE Open Data Licence v3.0 (timetables); TfL open data; Open Government "
+            "Licence v3.0 (NaPTAN stops); ODbL 1.0 (shapes map-matched on OpenStreetMap)",
+            licence_url="https://opendata.nationalrail.co.uk/terms",
+            attribution="Powered by National Rail Enquiries. Powered by TfL Open Data; contains "
+            "OS data © Crown copyright and database rights. Contains public sector information "
+            "licensed under the Open Government Licence v3.0 (NaPTAN). Shapes © OpenStreetMap "
+            "contributors (ODbL). GTFS by Interline Technologies.",
             filename="uk_rail.zip",
-            url="https://gtfs-source-feeds.transit.land/uk-rail.zip",
+            url="https://transit.land/api/v2/rest/feeds/f-uk~rail/download_latest_feed_version",
             coverage="Every National Rail operator in Great Britain, the Overground and the "
             "Elizabeth line included",
             key_env="TRANSITLAND_API_KEY",
-            key_param="token",
+            key_param="apikey",
             key_help="Sign in at https://www.transit.land, create an API key (the free plan "
             "is enough) and set it in the TRANSITLAND_API_KEY environment variable.",
+        ),
+        DataSource(
+            key="ons_combined_authorities",
+            title="Combined Authorities (December 2025) Boundaries EN BGC",
+            publisher="Office for National Statistics, Open Geography Portal",
+            page="https://geoportal.statistics.gov.uk/",
+            licence=OGL_V3[0],
+            licence_url=OGL_V3[1],
+            attribution="Source: Office for National Statistics licensed under the Open "
+            "Government Licence v3.0. Contains OS data © Crown copyright and database right "
+            "2025.",
+            filename="ons_combined_authorities.geojson",
+            url="https://services1.arcgis.com/ESMARspQHYMw9BZ9/arcgis/rest/services/"
+            "Combined_Authorities_December_2025_Boundaries_EN_BGC/FeatureServer/0/query"
+            "?where=1%3D1&outFields=CAUTH25CD,CAUTH25NM&outSR=4326&f=geojson",
+            coverage="The 15 combined authorities of England, generalised to 20 m and clipped "
+            "to the coastline; the name is in CAUTH25NM",
         ),
         DataSource(
             key="naptan",
