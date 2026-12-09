@@ -182,6 +182,7 @@ Jobs, schools or shops reachable from each place, on a multiplex network or on f
    cumulative_opportunities
    gravity_accessibility
    nearest_opportunity
+   floating_catchment
 
 ``travel_time_matrix`` routes on a multiplex network, with expected waits;
 ``timetable_travel_time_matrix`` follows the day's timetable with RAPTOR, or with R5 through

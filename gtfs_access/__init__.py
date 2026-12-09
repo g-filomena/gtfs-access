@@ -2,6 +2,7 @@
 
 from .accessibility import (
     cumulative_opportunities,
+    floating_catchment,
     gravity_accessibility,
     nearest_opportunity,
     travel_time_matrix,
@@ -129,6 +130,7 @@ __all__ = [
     "ghsl_source",
     "ghsl_tiles",
     "gini",
+    "floating_catchment",
     "gravity_accessibility",
     "gtfs_time_to_minutes",
     "interpolate_stop_times",
