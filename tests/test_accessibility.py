@@ -218,3 +218,13 @@ def test_matrix_places_points_on_their_street():
     assert times["q", "q"] == 0
     # s is nearer the island, but is placed on the street, 40 m away
     assert times["s", "r"] == pytest.approx((40 + 100) * minute)
+
+
+def test_matrix_on_a_plain_walking_network():
+    nodes, edges = _street()
+    nodes = nodes.drop(columns="layer").rename(columns={"m_nodeID": "nodeID"})
+    edges = edges.drop(columns="time_wt")  # no minutes: walked at walking_speed
+    places = gpd.GeoDataFrame(geometry=[Point(0, 0), Point(300, 20)], crs=CRS, index=["a", "b"])
+    matrix = ga.travel_time_matrix(nodes, edges, places, places, node_id="nodeID", layer=None)
+    times = matrix.set_index(["origin", "destination"])["time"]
+    assert times["a", "b"] == pytest.approx(320 * 60 / 4800)

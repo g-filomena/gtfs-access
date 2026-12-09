@@ -63,6 +63,7 @@ def travel_time_matrix(
     Streets on the network's islands (parts with less than 1% of its nodes, or 40) are left
     out, since nothing is reached from them. On a multiplex the times include the expected
     waits (``weight="time_wt"``), and rides run in their own direction.
+    On a walking network without ``weight``, the edges are walked at ``walking_speed``.
 
     Returns
     -------
@@ -79,12 +80,14 @@ def travel_time_matrix(
         raise ValueError(f"no two-way edges in layer {layer!r}")
     if edges_gdf.index.has_duplicates:
         edges_gdf = edges_gdf.reset_index(drop=True)
+    to_minutes = 60.0 / walking_speed
+    if weight not in edges_gdf.columns:  # a plain walking network: minutes from the length
+        edges_gdf = edges_gdf.assign(**{weight: edges_gdf.geometry.length * to_minutes})
     mainland = edges_gdf.index.isin(_mainland(nodes_gdf, edges_gdf, node_id).index)
     streets = edges_gdf.loc[streets & mainland]
-    to_minutes = 60.0 / walking_speed
-    minutes = streets[weight].astype(float).to_numpy() if weight in streets else None
+    minutes = streets[weight].astype(float).to_numpy()
     fallback = streets.geometry.length.to_numpy() * to_minutes
-    minutes = fallback if minutes is None else np.where(np.isnan(minutes), fallback, minutes)
+    minutes = np.where(np.isnan(minutes), fallback, minutes)
 
     start = _snap(origins, nodes_gdf, streets, node_id)
     end = _snap(destinations, nodes_gdf, streets, node_id)
