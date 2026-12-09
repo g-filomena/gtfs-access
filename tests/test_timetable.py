@@ -210,3 +210,26 @@ def test_points_are_not_placed_on_islands():
     ).set_index(["origin", "destination"])["time"]
     # 19 m to the street at A; a minute to board misses the 08:00, so the 08:10, at B 08:14
     assert matrix["o", "B"] == pytest.approx(14)
+
+
+def test_the_trips_of_the_day_before_run_past_midnight():
+    feed = _feed({"NIGHT": ("N", [("A", "24:30:00"), ("C", "24:36:00")])})
+    weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+    yesterday = weekdays[(DATE - dt.timedelta(days=1)).weekday()]
+    for day in weekdays:
+        feed["calendar"][day] = int(day == yesterday)  # it runs on the evening before only
+    matrix = _matrix(feed, _places("A"), _places("C"), departure="00:20:00")
+    assert matrix.loc[("A", "C"), "time"] == pytest.approx(16)  # 10 minutes' wait, 6 riding
+    later = _matrix(feed, _places("A"), _places("C"), departure="00:40:00")
+    assert later.loc[("A", "C"), "time"] == pytest.approx(50)  # gone: 4 km on foot
+
+
+def test_write_feed_reads_back(tmp_path):
+    feed = _feed({"T": ("R", [("A", "08:00:00"), ("B", "08:04:00"), ("C", "08:09:00")])})
+    feed["stop_times"]["stop_sequence"] = feed["stop_times"]["stop_sequence"].astype(float)
+    path = ga.write_feed(feed, tmp_path / "feed.zip")
+    back = ga.read_feed(path)
+    assert back["stop_times"]["stop_sequence"].tolist() == [1, 2, 3]
+    assert back["stop_times"]["arrival_time"].tolist() == ["08:00:00", "08:04:00", "08:09:00"]
+    assert back["stops"]["stop_id"].tolist() == ["A", "B", "C"]
+    assert back["calendar"]["monday"].tolist() == [1]

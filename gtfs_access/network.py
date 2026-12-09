@@ -8,6 +8,7 @@ import geopandas as gpd
 import networkx as nx
 import numpy as np
 import pandas as pd
+import shapely
 from shapely.geometry import Point
 
 
@@ -270,3 +271,98 @@ def network_distances(
     if not frames:
         return pd.DataFrame(columns=["source", "target", "distance"])
     return pd.concat(frames, ignore_index=True)
+
+
+def _mainland(nodes, edges, node_id: str, share: float = 0.01) -> gpd.GeoDataFrame:
+    """The edges of the walking network's parts with ``share`` of its nodes, and 40 at least.
+
+    Networks downloaded with every part (``retain_all``) hold islands: a footpath cut off at
+    the edge of the area, a walled garden. A point placed on one reaches nothing; as R5
+    does, points are placed on the rest.
+    """
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    ids = pd.Index(nodes[node_id].to_numpy())
+    u, v = ids.get_indexer(edges["u"]), ids.get_indexer(edges["v"])
+    valid = (u >= 0) & (v >= 0)
+    graph = coo_matrix((np.ones(valid.sum()), (u[valid], v[valid])), shape=(len(ids), len(ids)))
+    _, labels = connected_components(graph, directed=False)
+    sizes = np.bincount(labels)
+    large = sizes >= min(max(share * len(ids), 40), sizes.max())
+    keep = valid.copy()
+    keep[valid] = large[labels[u[valid]]]
+    return edges.loc[keep]
+
+
+def _snap(points: gpd.GeoDataFrame, nodes, edges, node_id: str) -> pd.DataFrame:
+    """Each point on its nearest street: the street, the distance along it and off it.
+
+    Returns ``label`` (the point's position), ``edge``, ``along`` (metres from the street's
+    ``u`` end), ``off`` (metres from the point to the street), ``u``, ``v`` and
+    ``length``. Points without a street (an empty network) are left out.
+    """
+    located = gpd.GeoDataFrame(
+        {"label": np.arange(len(points))},
+        geometry=points.to_crs(nodes.crs).geometry.centroid.to_numpy(),
+        crs=nodes.crs,
+    )
+    streets = gpd.GeoDataFrame(
+        {"edge": np.arange(len(edges)), "u": edges["u"].to_numpy(), "v": edges["v"].to_numpy()},
+        geometry=edges.geometry.to_numpy(),
+        crs=edges.crs,
+    ).to_crs(nodes.crs)
+    near = gpd.sjoin_nearest(located, streets, how="inner", distance_col="off")
+    near = near.loc[~near["label"].duplicated()].sort_values("label")
+    lines = streets.geometry.to_numpy()[near["edge"].to_numpy()]
+    along = shapely.line_locate_point(lines, near.geometry.to_numpy())
+    length = shapely.length(lines)
+    # the line may run from v to u: measure from the end nearer to u
+    u_points = nodes.set_index(node_id).geometry.reindex(near["u"]).to_numpy()
+    starts = shapely.get_point(lines, 0)
+    ends = shapely.get_point(lines, -1)
+    reversed_ = shapely.distance(starts, u_points) > shapely.distance(ends, u_points)
+    along = np.where(reversed_, length - along, along)
+    return pd.DataFrame(
+        {
+            "label": near["label"].to_numpy(),
+            "edge": near["edge"].to_numpy(),
+            "along": along,
+            "off": near["off"].to_numpy(),
+            "u": near["u"].to_numpy(),
+            "v": near["v"].to_numpy(),
+            "length": length,
+        }
+    )
+
+
+def _ends(snapped: pd.DataFrame) -> pd.DataFrame:
+    """The two ends of each point's street, with the metres to walk to each."""
+    return pd.concat(
+        [
+            pd.DataFrame(
+                {
+                    "label": snapped["label"],
+                    "node": snapped["u"],
+                    "snap": snapped["off"] + snapped["along"],
+                }
+            ),
+            pd.DataFrame(
+                {
+                    "label": snapped["label"],
+                    "node": snapped["v"],
+                    "snap": snapped["off"] + snapped["length"] - snapped["along"],
+                }
+            ),
+        ],
+        ignore_index=True,
+    )
+
+
+def _point_keys(points: gpd.GeoDataFrame, crs) -> pd.Series:
+    """The points (or centroids) rounded to the centimetre, to find those that coincide."""
+    located = points.to_crs(crs).geometry.centroid
+    return pd.Series(
+        [f"{x:.2f} {y:.2f}" for x, y in zip(located.x, located.y, strict=True)],
+        index=range(len(points)),
+    )

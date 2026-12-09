@@ -18,6 +18,7 @@ Two backends give the same table:
 from __future__ import annotations
 
 import datetime as dt
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,7 +26,6 @@ from pathlib import Path
 import geopandas as gpd
 import numpy as np
 import pandas as pd
-import shapely
 
 from .gtfs import (
     _stop_time,
@@ -36,8 +36,9 @@ from .gtfs import (
     minutes_to_gtfs_time,
     read_feed,
     services_on_date,
+    write_feed,
 )
-from .network import network_distances
+from .network import _ends, _mainland, _point_keys, _snap, network_distances
 
 _OFFSET = 1.0e5  # minutes: larger than any time of a day's timetable
 
@@ -83,13 +84,19 @@ def _read_timetable(feeds, date: dt.date, window: tuple[float, float]):
     """The stops, and the stop times of the trips running on ``date`` that cross ``window``.
 
     Trips are kept whole: cut at the window, each would follow a sequence of stops of its
-    own, and RAPTOR scans each sequence (pattern) once per round.
+    own, and RAPTOR scans each sequence (pattern) once per round. The trips of the day
+    before count too, at their times past midnight (``25:10:00`` is 01:10 on ``date``):
+    the night buses of the evening before, a train that left before midnight.
     """
     start, end = window
-    gtfs_window = (
-        minutes_to_gtfs_time(max(start - _MARGIN, 0.0)),
-        minutes_to_gtfs_time(end + _MARGIN),
-    )
+    gtfs_window = None
+    if end - start + 2 * _MARGIN < 24 * 60:
+        # times are matched modulo 24 hours, so this keeps the day before's past midnight
+        gtfs_window = (
+            minutes_to_gtfs_time((start - _MARGIN) % (24 * 60)),
+            minutes_to_gtfs_time(end + _MARGIN),
+        )
+    days = ((0, date), (1, date - dt.timedelta(days=1)))  # how many days before ``date``
     stop_frames, time_frames = [], []
     for number, feed in enumerate(feeds):
         if isinstance(feed, Mapping):
@@ -98,21 +105,32 @@ def _read_timetable(feeds, date: dt.date, window: tuple[float, float]):
             feed = expand_frequencies(feed)
         else:
             feed = read_feed(feed, time_window=gtfs_window, shapes=False)
-        services = services_on_date(feed, date)
-        trips = feed["trips"].loc[feed["trips"]["service_id"].astype(str).isin(services)]
-        stop_times = feed["stop_times"].loc[feed["stop_times"]["trip_id"].isin(trips["trip_id"])]
+        trips = feed["trips"]
+        running = {back: services_on_date(feed, day) for back, day in days}
+        either = trips["service_id"].astype(str).isin(set().union(*running.values()))
+        stop_times = feed["stop_times"]
+        stop_times = stop_times.loc[stop_times["trip_id"].isin(trips.loc[either, "trip_id"])]
         stop_times = pd.DataFrame(
             {
-                "trip": f"{number}:" + stop_times["trip_id"].astype(str),
+                "trip_id": stop_times["trip_id"].astype(str),
                 "stop": f"{number}:" + stop_times["stop_id"].astype(str),
                 "sequence": pd.to_numeric(stop_times["stop_sequence"], errors="coerce"),
                 "arrival": gtfs_time_to_minutes(_stop_time(stop_times, "arrival_time")),
                 "departure": gtfs_time_to_minutes(_stop_time(stop_times, "departure_time")),
             }
         ).dropna()
-        span = stop_times.groupby("trip").agg(first=("departure", "min"), last=("arrival", "max"))
-        crossing = span.index[span["first"].le(end) & span["last"].ge(start)]
-        time_frames.append(stop_times.loc[stop_times["trip"].isin(crossing)])
+        for back, services in running.items():
+            ids = trips.loc[trips["service_id"].astype(str).isin(services), "trip_id"]
+            day = stop_times.loc[stop_times["trip_id"].isin(ids.astype(str))]
+            shift = back * 24 * 60
+            day = day.assign(
+                trip=f"{number}:{back}:" + day["trip_id"],
+                arrival=day["arrival"] - shift,
+                departure=day["departure"] - shift,
+            ).drop(columns="trip_id")
+            span = day.groupby("trip").agg(first=("departure", "min"), last=("arrival", "max"))
+            crossing = span.index[span["first"].le(end) & span["last"].ge(start)]
+            time_frames.append(day.loc[day["trip"].isin(crossing)])
         stops = feed["stops"]
         stop_frames.append(
             pd.DataFrame(
@@ -174,92 +192,6 @@ def _patterns(stop_times: pd.DataFrame, stop_index: pd.Index) -> list[_Pattern]:
     return patterns
 
 
-def _mainland(nodes, edges, node_id: str, share: float = 0.01) -> gpd.GeoDataFrame:
-    """The edges of the walking network's parts with ``share`` of its nodes, and 40 at least.
-
-    Networks downloaded with every part (``retain_all``) hold islands: a footpath cut off at
-    the edge of the area, a walled garden. A point placed on one reaches nothing; as R5
-    does, points are placed on the rest.
-    """
-    from scipy.sparse import coo_matrix
-    from scipy.sparse.csgraph import connected_components
-
-    ids = pd.Index(nodes[node_id].to_numpy())
-    u, v = ids.get_indexer(edges["u"]), ids.get_indexer(edges["v"])
-    valid = (u >= 0) & (v >= 0)
-    graph = coo_matrix((np.ones(valid.sum()), (u[valid], v[valid])), shape=(len(ids), len(ids)))
-    _, labels = connected_components(graph, directed=False)
-    sizes = np.bincount(labels)
-    large = sizes >= min(max(share * len(ids), 40), sizes.max())
-    keep = valid.copy()
-    keep[valid] = large[labels[u[valid]]]
-    return edges.loc[keep]
-
-
-def _snap(points: gpd.GeoDataFrame, nodes, edges, node_id: str) -> pd.DataFrame:
-    """Each point on its nearest street: the street, the distance along it and off it.
-
-    Returns ``label`` (the point's position), ``edge``, ``along`` (metres from the street's
-    ``u`` end), ``off`` (metres from the point to the street), ``u``, ``v`` and
-    ``length``. Points without a street (an empty network) are left out.
-    """
-    located = gpd.GeoDataFrame(
-        {"label": np.arange(len(points))},
-        geometry=points.to_crs(nodes.crs).geometry.centroid.to_numpy(),
-        crs=nodes.crs,
-    )
-    streets = gpd.GeoDataFrame(
-        {"edge": np.arange(len(edges)), "u": edges["u"].to_numpy(), "v": edges["v"].to_numpy()},
-        geometry=edges.geometry.to_numpy(),
-        crs=edges.crs,
-    ).to_crs(nodes.crs)
-    near = gpd.sjoin_nearest(located, streets, how="inner", distance_col="off")
-    near = near.loc[~near["label"].duplicated()].sort_values("label")
-    lines = streets.geometry.to_numpy()[near["edge"].to_numpy()]
-    along = shapely.line_locate_point(lines, near.geometry.to_numpy())
-    length = shapely.length(lines)
-    # the line may run from v to u: measure from the end nearer to u
-    u_points = nodes.set_index(node_id).geometry.reindex(near["u"]).to_numpy()
-    starts = shapely.get_point(lines, 0)
-    ends = shapely.get_point(lines, -1)
-    reversed_ = shapely.distance(starts, u_points) > shapely.distance(ends, u_points)
-    along = np.where(reversed_, length - along, along)
-    return pd.DataFrame(
-        {
-            "label": near["label"].to_numpy(),
-            "edge": near["edge"].to_numpy(),
-            "along": along,
-            "off": near["off"].to_numpy(),
-            "u": near["u"].to_numpy(),
-            "v": near["v"].to_numpy(),
-            "length": length,
-        }
-    )
-
-
-def _ends(snapped: pd.DataFrame) -> pd.DataFrame:
-    """The two ends of each point's street, with the metres to walk to each."""
-    return pd.concat(
-        [
-            pd.DataFrame(
-                {
-                    "label": snapped["label"],
-                    "node": snapped["u"],
-                    "snap": snapped["off"] + snapped["along"],
-                }
-            ),
-            pd.DataFrame(
-                {
-                    "label": snapped["label"],
-                    "node": snapped["v"],
-                    "snap": snapped["off"] + snapped["length"] - snapped["along"],
-                }
-            ),
-        ],
-        ignore_index=True,
-    )
-
-
 def _walks(nodes, edges, start: pd.DataFrame, end: pd.DataFrame, metres: float, node_id: str):
     """Walking distances, in metres, between two sets of snapped points, within ``metres``.
 
@@ -292,15 +224,6 @@ def _walks(nodes, edges, start: pd.DataFrame, end: pd.DataFrame, metres: float, 
     pairs = pairs.loc[pairs["metres"].le(metres)]
     pairs = pairs.groupby(["label_a", "label_b"], as_index=False)["metres"].min()
     return pairs.rename(columns={"label_a": "a", "label_b": "b"})
-
-
-def _point_keys(points: gpd.GeoDataFrame, crs) -> pd.Series:
-    """The points (or centroids) rounded to the centimetre, to find those that coincide."""
-    located = points.to_crs(crs).geometry.centroid
-    return pd.Series(
-        [f"{x:.2f} {y:.2f}" for x, y in zip(located.x, located.y, strict=True)],
-        index=range(len(points)),
-    )
 
 
 def _min_plus(labels, source, target, weight, width: int, *, active=None, budget=1.0e7):
@@ -488,7 +411,9 @@ def timetable_travel_time_matrix(
     Parameters
     ----------
     feeds
-        GTFS archives or folders, or feeds already read (``read_feed``).
+        GTFS archives or folders, or feeds already read (``read_feed``; ``"r5py"`` gets
+        them written to a temporary archive). The trips of the day before ``date`` count
+        at their times past midnight (``25:10:00`` is 01:10).
     nodes_gdf, edges_gdf
         The walking network (as :func:`walk_network` returns: edges with ``u`` and ``v``),
         in a projected CRS. Origins, destinations and stops are placed on their nearest
@@ -664,6 +589,14 @@ def timetable_travel_time_matrix(
     return matrix.reset_index(drop=True)
 
 
+def _with_stop_times(feed: Mapping[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
+    """The feed without the trips that have no stop times (cut off by a time window)."""
+    feed = dict(feed)
+    trips = feed["trips"]
+    feed["trips"] = trips.loc[trips["trip_id"].isin(feed["stop_times"]["trip_id"])]
+    return feed
+
+
 def _r5py_matrix(
     feeds,
     origins,
@@ -687,8 +620,6 @@ def _r5py_matrix(
         ) from error
     if osm_pbf is None:
         raise ValueError("the r5py backend needs an OpenStreetMap extract (osm_pbf)")
-    if any(isinstance(feed, Mapping) for feed in feeds):
-        raise ValueError("the r5py backend reads GTFS files: pass paths, not feeds")
 
     def points(gdf):
         metric = gdf.to_crs(gdf.estimate_utm_crs()) if not gdf.crs.is_projected else gdf
@@ -698,24 +629,30 @@ def _r5py_matrix(
             crs=4326,
         )
 
-    network = r5py.TransportNetwork(str(osm_pbf), [str(feed) for feed in feeds])
-    extra = {}
-    if max_walk is not None:
-        extra["max_time_walking"] = dt.timedelta(minutes=float(max_walk) * 60.0 / walking_speed)
-    first = dt.datetime.combine(date, dt.time()) + dt.timedelta(minutes=start)
-    matrix = r5py.TravelTimeMatrix(
-        network,
-        origins=points(origins),
-        destinations=points(destinations),
-        departure=first,
-        departure_time_window=dt.timedelta(minutes=window),
-        percentiles=list(percentiles),
-        transport_modes=[r5py.TransportMode.TRANSIT, r5py.TransportMode.WALK],
-        max_time=dt.timedelta(minutes=max_time),
-        speed_walking=walking_speed / 1000.0,
-        max_public_transport_rides=max_rides,
-        **extra,
-    )
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        files = []
+        for number, feed in enumerate(feeds):
+            if isinstance(feed, Mapping):  # read already: written out for R5
+                feed = write_feed(_with_stop_times(feed), Path(folder) / f"feed_{number}.zip")
+            files.append(str(feed))
+        network = r5py.TransportNetwork(str(osm_pbf), files)
+        extra = {}
+        if max_walk is not None:
+            extra["max_time_walking"] = dt.timedelta(minutes=float(max_walk) * 60.0 / walking_speed)
+        first = dt.datetime.combine(date, dt.time()) + dt.timedelta(minutes=start)
+        matrix = r5py.TravelTimeMatrix(
+            network,
+            origins=points(origins),
+            destinations=points(destinations),
+            departure=first,
+            departure_time_window=dt.timedelta(minutes=window),
+            percentiles=list(percentiles),
+            transport_modes=[r5py.TransportMode.TRANSIT, r5py.TransportMode.WALK],
+            max_time=dt.timedelta(minutes=max_time),
+            speed_walking=walking_speed / 1000.0,
+            max_public_transport_rides=max_rides,
+            **extra,
+        )
     matrix = pd.DataFrame(matrix)
     columns = _columns(percentiles)
     if len(percentiles) == 1:
