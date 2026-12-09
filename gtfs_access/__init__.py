@@ -65,7 +65,9 @@ from .population import (
     ghsl_population,
     ghsl_tiles,
     istat_sections,
+    istat_workplaces,
     ons_output_areas,
+    ons_workplace_population,
 )
 from .ptal import PTAL_AM_PEAK, PTAL_BANDS, PTALParams, compute_ptal, ptal_band
 from .sources import (
@@ -81,7 +83,13 @@ from .sources import (
     sources_table,
 )
 from .supply import TransitSupply, build_route_stop_graph, service_profile, service_span
-from .timetable import timetable_travel_time_matrix
+from .timetable import (
+    Timetable,
+    prepare_timetable,
+    timetable_isochrone_grid,
+    timetable_itinerary,
+    timetable_travel_time_matrix,
+)
 
 __version__ = "0.7.0"
 
@@ -136,6 +144,7 @@ __all__ = [
     "interpolate_stop_times",
     "isochrone_grid",
     "istat_sections",
+    "istat_workplaces",
     "istat_source",
     "load_feeds",
     "lorenz_curve",
@@ -146,6 +155,7 @@ __all__ = [
     "nearest_opportunity",
     "network_distances",
     "ons_output_areas",
+    "ons_workplace_population",
     "osm_boundary",
     "osm_features",
     "osm_stations",
@@ -170,6 +180,10 @@ __all__ = [
     "split_routes_at_stops",
     "stop_frequencies",
     "timetable_travel_time_matrix",
+    "Timetable",
+    "prepare_timetable",
+    "timetable_isochrone_grid",
+    "timetable_itinerary",
     "travel_time_matrix",
     "travel_times",
     "validate_feed",

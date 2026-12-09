@@ -13,9 +13,9 @@ Public transport accessibility from GTFS feeds, with GeoDataFrames in and out:
 - **multiplex networks**: the walking network plus one layer per mode, with travel times,
   isochrones, centrality and resilience measures;
 - **accessibility to opportunities**: jobs, schools or shops within reach of each place,
-  on the multiplex network or on the day's timetable (RAPTOR, or R5), cumulative or
-  weighted by time, and how evenly they are shared among the people who live there
-  (Lorenz, Gini, Palma);
+  on the multiplex network or on the day's timetable (RAPTOR, or R5), cumulative, weighted
+  by time, the nearest, or shared among those who reach them (two-step floating catchment),
+  and how evenly they are shared among the people who live there (Lorenz, Gini, Palma);
 - **open data**: timetables, boundaries and walking networks downloaded with their licences,
   and maps of the results as smoothed surfaces.
 
@@ -53,6 +53,8 @@ time. `sources_table()` lists them all:
 | `istat_sections_2021_r<NN>` | Census sections of an Italian region, with residents (2021) | CC BY 4.0 |
 | `ons_census_2021_ts001` | Residents of England and Wales by Output Area (Census 2021) | OGL v3 |
 | `eurostat_population_2021` | Residents on a 1 km grid, EU and EFTA (Census 2021) | CC BY 4.0 |
+| `istat_sections_2011_r<NN>`, `istat_workplaces_2011` | Census sections of an Italian region (2011), and their workers (census of industry and services) | CC BY 4.0 |
+| `ons_census_2021_wp001` | Workers of England and Wales by workplace Output Area (Census 2021) | OGL v3 |
 | `ghsl_pop_e<year>_r<row>_c<col>` | Residents on a 100 m grid, the world (GHS-POP, JRC) | CC BY 4.0 |
 
 `uk_rail` needs a free API key from [Transitland](https://www.transit.land), in the
@@ -109,12 +111,14 @@ The result keeps the input columns and adds:
 To change the walking speed, the walk limits, the reliability factors or the mode of each
 GTFS route type, pass `PTALParams(...)`.
 
-Walk distances come from SciPy's Dijkstra, bounded by the longest walk. All of Greater
-London (160,000 points, 540,000 street nodes) takes under two minutes on a laptop.
+Walk distances come from SciPy's Dijkstra, bounded by the longest walk. Points and stops
+are placed on their nearest street and walk along it (`snap="street"`; `snap="node"` takes
+the nearest node, as before 0.7, and is faster). All of Greater London (160,000 points,
+540,000 street nodes) takes about four minutes, one with `snap="node"`.
 
 `validation/` compares the results with TfL's published PTAL grid, from the BODS and National
-Rail timetables. Over London, the access index has a correlation of 0.88 with TfL's. 54% of
-the points get the same band, and 87% are within one band. See
+Rail timetables. Over London, the access index has a correlation of 0.89 with TfL's. 56% of
+the points get the same band, and 88% are within one band. See
 [`validation/README.md`](validation/README.md).
 
 ## Maps
@@ -185,17 +189,20 @@ matrix = ga.travel_time_matrix(m_nodes, m_edges, cells, schools, cutoff=45)  # m
 
 ga.cumulative_opportunities(matrix, thresholds=(15, 30, 45), origins=cells)
 ga.gravity_accessibility(matrix, half_life=15, origins=cells)  # 0.5 ** (minutes / 15)
-ga.nearest_opportunity(matrix, origins=cells)
+ga.nearest_opportunity(matrix, origins=cells, n=3)  # minutes to the third nearest
+ga.floating_catchment(matrix, schools, cells, supply="places", demand="population", threshold=20)
 ```
 
 With a column of counts (jobs at each workplace), pass `destinations` and `opportunities`.
+`floating_catchment` divides each destination's supply among the people who reach it
+(2SFCA, step or half-life weights, balanced against demand inflation by default).
 
 `timetable_travel_time_matrix` routes on the day's timetable instead, as journey planners
 do: leaving every few minutes of a window, with walks and up to `max_rides` rides, it gives
 the median travel time (and other percentiles) to each destination. It runs RAPTOR on the
 walking network, or R5 through r5py with `backend="r5py"` and an OpenStreetMap extract. On
-central Liverpool, the two agree with a correlation of 0.99 and a median difference of 0.8
-minutes ([`validation/README.md`](validation/README.md)):
+central Liverpool and central Milan, the two agree with a correlation of 0.99 and a median
+difference under a minute ([`validation/README.md`](validation/README.md)):
 
 ```python
 matrix = ga.timetable_travel_time_matrix(
@@ -203,9 +210,25 @@ matrix = ga.timetable_travel_time_matrix(
 )
 ```
 
+`prepare_timetable` reads the feeds once, for a span of the day, and joins the stops to the
+streets; the matrix, journeys leg by leg (`timetable_itinerary`) and isochrones
+(`timetable_isochrone_grid`) then reuse it. It follows `transfers.txt`, and with
+`wheelchair=True` leaves out the stops and trips marked inaccessible.
+
+```python
+timetable = ga.prepare_timetable(feeds, nodes, edges, start="07:00:00", end="20:00:00")
+by_hour = ga.timetable_travel_time_matrix(
+    timetable, None, None, cells, schools, departure=["07:30:00", "12:00:00", "18:00:00"],
+    n_jobs=8,
+)
+ga.timetable_itinerary(timetable, origin, destination, "08:15:00")
+```
+
 People live where the census counts them: `istat_sections`, `ons_output_areas`,
 `eurostat_population` and `ghsl_population` get the residents of an area, and
-`areal_interpolation` moves them to the grid. `lorenz_curve`, `gini` and `palma_ratio`
+`areal_interpolation` moves them to the grid. Where people work: `istat_workplaces` (Italy,
+by census section, 2011) and `ons_workplace_population` (England and Wales, by Output Area,
+Census 2021). `lorenz_curve`, `gini` and `palma_ratio`
 measure how evenly accessibility is shared, weighted by population; `zonal_summary`
 averages a grid over wards or census areas.
 

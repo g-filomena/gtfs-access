@@ -404,6 +404,40 @@ def _walkable(nodes, edges, *, layer, node_id: str, weight: str, to_minutes: flo
     return edges, streets, cost
 
 
+def _walks(nodes, edges, start: pd.DataFrame, end: pd.DataFrame, metres: float, node_id: str):
+    """Walking distances, in metres, between two sets of snapped points, within ``metres``.
+
+    Through the ends of their streets, or along the street when both are on the same one.
+    A pair may come more than once: the shortest counts. Points farther than ``metres``
+    from any street (stops outside the network) are out of reach.
+    """
+    start = start.loc[start["off"].le(metres)]
+    end = end.loc[end["off"].le(metres)]
+    start_ends, end_ends = _ends(start), _ends(end)
+    reach = network_distances(
+        nodes,
+        edges,
+        start_ends["node"].unique(),
+        cutoff=metres,
+        targets=end_ends["node"].unique(),
+        node_id=node_id,
+        oneway=None,
+    )
+    pairs = start_ends.merge(reach, left_on="node", right_on="source").merge(
+        end_ends, left_on="target", right_on="node", suffixes=("_a", "_b")
+    )
+    pairs["metres"] = pairs["snap_a"] + pairs["distance"] + pairs["snap_b"]
+    same = start.merge(end, on="edge", suffixes=("_a", "_b"))
+    same["metres"] = same["off_a"] + (same["along_a"] - same["along_b"]).abs() + same["off_b"]
+    pairs = pd.concat(
+        [pairs[["label_a", "label_b", "metres"]], same[["label_a", "label_b", "metres"]]],
+        ignore_index=True,
+    )
+    pairs = pairs.loc[pairs["metres"].le(metres)]
+    pairs = pairs.groupby(["label_a", "label_b"], as_index=False)["metres"].min()
+    return pairs.rename(columns={"label_a": "a", "label_b": "b"})
+
+
 def _point_keys(points: gpd.GeoDataFrame, crs) -> pd.Series:
     """The points (or centroids) rounded to the centimetre, to find those that coincide."""
     located = points.to_crs(crs).geometry.centroid

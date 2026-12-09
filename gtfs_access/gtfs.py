@@ -26,6 +26,7 @@ GTFS_TABLES: tuple[str, ...] = (
     "calendar_dates",
     "shapes",
     "frequencies",
+    "transfers",
 )
 
 REQUIRED_TABLES: tuple[str, ...] = ("routes", "trips", "stops", "stop_times")
@@ -207,16 +208,19 @@ def write_feed(feed: Feed, path: str | Path) -> Path:
     """Write a feed (as :func:`read_feed` returns) as a GTFS ZIP archive at ``path``.
 
     Every non-empty table is written as ``<name>.txt``; the ``geometry`` of the stops is
-    left out, and numbers read as decimals (``stop_sequence``) are written whole. Returns
-    the path.
+    left out, and numbers read as decimals (``stop_sequence``) are written whole. The same
+    feed always gives the same bytes. Returns the path.
     """
-    from zipfile import ZIP_DEFLATED
+    from zipfile import ZIP_DEFLATED, ZipInfo
 
     path = Path(path)
     with ZipFile(path, "w", ZIP_DEFLATED) as archive:
         for name, table in feed.items():
             if isinstance(table, pd.DataFrame) and not table.empty:
-                archive.writestr(f"{name}.txt", _gtfs_text(table).to_csv(index=False))
+                # a fixed date: the same feed gives the same bytes
+                entry = ZipInfo(f"{name}.txt", date_time=(1980, 1, 1, 0, 0, 0))
+                entry.compress_type = ZIP_DEFLATED
+                archive.writestr(entry, _gtfs_text(table).to_csv(index=False))
     return path
 
 
