@@ -439,9 +439,12 @@ def test_travel_times_take_the_fastest_mode_and_snap_points():
     times = travel_times(nodes, edges, [0]).set_index("m_nodeID")["time"]
     assert times[2] == pytest.approx(8)  # 0.5 + 7 + 0.5 by bus, not 20 on foot
     assert times[1] == pytest.approx(10)
-    # a point snaps to the nearest walking node, never to a stop
+    # a point goes to its nearest street (never to a stop), then along it: 5 / sqrt(2) m off
+    # the street from 1 to 2 (141 m, 10 minutes), 15 / sqrt(2) m from node 2
     from_point = travel_times(nodes, edges, Point(190, 5)).set_index("m_nodeID")["time"]
-    assert from_point[2] == 0 and from_point[0] == pytest.approx(8)
+    to_street = 5 / np.sqrt(2) * 60 / 4800 + 10 * (15 / np.sqrt(2)) / (100 * np.sqrt(2))
+    assert from_point[2] == pytest.approx(to_street)
+    assert from_point[0] == pytest.approx(8 + to_street)
     assert travel_times(nodes, edges, [0], cutoff=9).set_index("m_nodeID")[
         "time"
     ].isna().tolist() == [False, True, False, False, False]

@@ -228,3 +228,47 @@ def test_matrix_on_a_plain_walking_network():
     matrix = ga.travel_time_matrix(nodes, edges, places, places, node_id="nodeID", layer=None)
     times = matrix.set_index(["origin", "destination"])["time"]
     assert times["a", "b"] == pytest.approx(320 * 60 / 4800)
+
+
+def _toy_matrix():
+    """Two neighbourhoods and two schools: the busy one reaches only the small school."""
+    matrix = pd.DataFrame(
+        {
+            "origin": ["busy", "quiet", "quiet"],
+            "destination": ["small", "small", "large"],
+            "time": [10.0, 20.0, 10.0],
+        }
+    )
+    origins = pd.DataFrame({"people": [300, 100]}, index=["busy", "quiet"])
+    schools = pd.DataFrame({"places": [100, 100]}, index=["small", "large"])
+    return matrix, origins, schools
+
+
+def test_floating_catchment():
+    matrix, origins, schools = _toy_matrix()
+    plain = ga.floating_catchment(
+        matrix, schools, origins, supply="places", demand="people", threshold=30, balanced=False
+    )
+    # the small school is shared by 400 people, the large one by 100
+    assert plain["busy"] == pytest.approx(100 / 400)
+    assert plain["quiet"] == pytest.approx(100 / 400 + 100 / 100)
+    balanced = ga.floating_catchment(
+        matrix, schools, origins, supply="places", demand="people", threshold=30
+    )
+    # balanced, the places per person add up to the places
+    assert (balanced * origins["people"]).sum() == pytest.approx(200)
+    decayed = ga.floating_catchment(
+        matrix, schools, origins, supply="places", demand="people", half_life=10
+    )
+    assert decayed["busy"] < balanced["busy"] or decayed["quiet"] != balanced["quiet"]
+    with pytest.raises(ValueError):
+        ga.floating_catchment(matrix, schools, origins, supply="places", demand="people")
+
+
+def test_nth_nearest_opportunity():
+    matrix, _, schools = _toy_matrix()
+    assert ga.nearest_opportunity(matrix).to_dict() == {"busy": 10.0, "quiet": 10.0}
+    second = ga.nearest_opportunity(matrix, n=2)
+    assert "busy" not in second and second["quiet"] == 20  # it reaches one school only
+    places = ga.nearest_opportunity(matrix, schools, opportunities="places", n=150)
+    assert places.name == "nearest_150" and places["quiet"] == 20

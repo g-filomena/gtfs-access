@@ -7,7 +7,8 @@ multiplex network (:func:`build_multiplex`) or on the walking network alone:
 - :func:`travel_time_matrix`: minutes from each origin to each destination;
 - :func:`cumulative_opportunities`: the opportunities within each time threshold;
 - :func:`gravity_accessibility`: all opportunities, each weighted by a decay of the time;
-- :func:`nearest_opportunity`: the time to the nearest one.
+- :func:`nearest_opportunity`: the time to the nearest one (or the n-th);
+- :func:`floating_catchment`: the opportunities per person, among those who compete for them.
 """
 
 from __future__ import annotations
@@ -18,26 +19,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 
-from .network import _mainland, _point_keys, _snap, network_distances
-
-
-def _street_ends(snapped: pd.DataFrame, minutes: np.ndarray, to_minutes: float) -> pd.DataFrame:
-    """The two ends of each point's street, with the minutes to each: on foot to the street,
-    then along it at the street's own cost."""
-    share = (snapped["along"] / snapped["length"]).clip(0, 1).fillna(0.0).to_numpy()
-    cost = minutes[snapped["edge"].to_numpy()]
-    off = snapped["off"].to_numpy() * to_minutes
-    return pd.concat(
-        [
-            pd.DataFrame(
-                {"label": snapped["label"], "node": snapped["u"], "snap": off + share * cost}
-            ),
-            pd.DataFrame(
-                {"label": snapped["label"], "node": snapped["v"], "snap": off + (1 - share) * cost}
-            ),
-        ],
-        ignore_index=True,
-    )
+from .network import _point_keys, _snap, _street_ends, _walkable, network_distances
 
 
 def travel_time_matrix(
@@ -71,23 +53,10 @@ def travel_time_matrix(
         ``origin`` and ``destination`` (the index labels of ``origins`` and
         ``destinations``) and ``time``, for the pairs within ``cutoff``.
     """
-    streets = np.ones(len(edges_gdf), dtype=bool)
-    if layer is not None and "layer" in edges_gdf.columns:
-        streets &= edges_gdf["layer"].eq(layer).to_numpy()
-    if "oneway" in edges_gdf.columns:
-        streets &= ~edges_gdf["oneway"].fillna(False).astype(bool).to_numpy()
-    if not streets.any():
-        raise ValueError(f"no two-way edges in layer {layer!r}")
-    if edges_gdf.index.has_duplicates:
-        edges_gdf = edges_gdf.reset_index(drop=True)
     to_minutes = 60.0 / walking_speed
-    if weight not in edges_gdf.columns:  # a plain walking network: minutes from the length
-        edges_gdf = edges_gdf.assign(**{weight: edges_gdf.geometry.length * to_minutes})
-    mainland = edges_gdf.index.isin(_mainland(nodes_gdf, edges_gdf, node_id).index)
-    streets = edges_gdf.loc[streets & mainland]
-    minutes = streets[weight].astype(float).to_numpy()
-    fallback = streets.geometry.length.to_numpy() * to_minutes
-    minutes = np.where(np.isnan(minutes), fallback, minutes)
+    edges_gdf, streets, minutes = _walkable(
+        nodes_gdf, edges_gdf, layer=layer, node_id=node_id, weight=weight, to_minutes=to_minutes
+    )
 
     start = _snap(origins, nodes_gdf, streets, node_id)
     end = _snap(destinations, nodes_gdf, streets, node_id)
@@ -220,12 +189,102 @@ def gravity_accessibility(
 
 def nearest_opportunity(
     matrix: pd.DataFrame,
+    destinations: gpd.GeoDataFrame | None = None,
     *,
+    opportunities: str | None = None,
+    n: float = 1,
     origins: pd.Index | gpd.GeoDataFrame | None = None,
 ) -> pd.Series:
-    """Minutes from each origin to its nearest destination (NaN beyond the cutoff)."""
-    out = matrix.groupby("origin")["time"].min().rename("nearest")
+    """Minutes from each origin to its ``n``-th nearest destination (NaN beyond the cutoff).
+
+    With ``opportunities`` (a column of ``destinations``), the minutes until ``n`` of them
+    are reached: the nearest 30 school places rather than the nearest 3 schools. A choice
+    of schools or doctors matters as much as the nearest.
+    """
+    if not n > 0:
+        raise ValueError("n must be positive")
+    weights = _weights(matrix, destinations, opportunities)
+    ordered = pd.DataFrame(
+        {"origin": matrix["origin"], "time": matrix["time"], "weight": weights}
+    ).sort_values(["origin", "time"])
+    ordered["reached"] = ordered.groupby("origin")["weight"].cumsum()
+    enough = ordered.loc[ordered["reached"].ge(n - 1e-9)]
+    name = "nearest" if n == 1 and opportunities is None else f"nearest_{n:g}"
+    out = enough.groupby("origin")["time"].first().rename(name)
     return _reindexed(out, origins, fill=np.nan)
+
+
+def floating_catchment(
+    matrix: pd.DataFrame,
+    destinations: gpd.GeoDataFrame | pd.DataFrame,
+    origins: gpd.GeoDataFrame | pd.DataFrame,
+    *,
+    supply: str,
+    demand: str,
+    threshold: float | None = None,
+    half_life: float | None = None,
+    balanced: bool = True,
+) -> pd.Series:
+    """Opportunities per person within reach, sharing each destination among those who reach it.
+
+    Counts of opportunities overstate them where many people compete for few: a school in
+    a dense quarter is within reach of more pupils than its places. The two-step floating
+    catchment area (2SFCA; Luo and Wang, 2003) first divides each destination's ``supply``
+    (places, beds, doctors) by the ``demand`` (people) of the origins that reach it, then
+    adds up these ratios over the destinations each origin reaches. Reach is within
+    ``threshold`` minutes, or weighted by ``0.5 ** (minutes / half_life)`` (the enhanced
+    2SFCA), as in :func:`gravity_accessibility`.
+
+    Without ``balanced``, the people who reach several destinations compete for each of them
+    in full, and are counted several times over (the demand inflation of Paez, Higgins and
+    Vivona, 2019). With it, the demand of each origin is split among the destinations it
+    reaches, in proportion to their weights, and each origin gets the average of their
+    ratios with the same weights: weighted by ``demand``, the result adds up to the supply
+    reached.
+
+    Parameters
+    ----------
+    matrix
+        Output of :func:`travel_time_matrix` or :func:`timetable_travel_time_matrix`.
+    destinations, supply
+        The destinations and their column of opportunities.
+    origins, demand
+        The origins (as in ``matrix``) and their column of people.
+
+    Returns
+    -------
+    pandas.Series
+        ``fca``: opportunities per person, indexed as ``origins`` (0 where none is reached).
+    """
+    if (threshold is None) == (half_life is None):
+        raise ValueError("give threshold or half_life")
+    if half_life is not None and not half_life > 0:
+        raise ValueError("half_life must be positive")
+    for frame, column in ((destinations, supply), (origins, demand)):
+        if column not in frame:
+            raise KeyError(f"{column!r} not found")
+    time = matrix["time"]
+    if threshold is not None:
+        weight = time.le(threshold).astype(float)
+    else:
+        weight = np.power(0.5, time / half_life)
+    weight = weight.where(time.notna(), 0.0)
+    frame = pd.DataFrame(
+        {"origin": matrix["origin"], "destination": matrix["destination"], "w": weight}
+    ).loc[lambda f: f["w"].gt(0)]
+    if balanced:
+        for_demand = for_supply = frame["w"] / frame.groupby("origin")["w"].transform("sum")
+    else:
+        for_demand = for_supply = frame["w"]
+    people = pd.to_numeric(origins[demand], errors="coerce").fillna(0.0)
+    places = pd.to_numeric(destinations[supply], errors="coerce").fillna(0.0)
+    competing = (
+        (for_demand * frame["origin"].map(people).fillna(0.0)).groupby(frame["destination"]).sum()
+    )
+    ratio = (places.reindex(competing.index) / competing.where(competing > 0)).fillna(0.0)
+    share = for_supply * frame["destination"].map(ratio).fillna(0.0)
+    out = share.groupby(frame["origin"]).sum().rename("fca")
+    return out.reindex(origins.index, fill_value=0.0)
 
 
 def _reindexed(values, origins, *, fill: float):
@@ -237,6 +296,7 @@ def _reindexed(values, origins, *, fill: float):
 
 __all__ = [
     "cumulative_opportunities",
+    "floating_catchment",
     "gravity_accessibility",
     "nearest_opportunity",
     "travel_time_matrix",
