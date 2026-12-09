@@ -34,6 +34,7 @@ from .gtfs import (
     split_routes_at_stops,
     stop_frequencies,
     window_hours,
+    write_feed,
 )
 from .isochrones import isochrone_grid, travel_times
 from .metrics import (
@@ -154,6 +155,7 @@ __all__ = [
     "ptal_band",
     "rail_stations_from_naptan",
     "read_feed",
+    "write_feed",
     "resilience_by_edge_group",
     "route_frequency_on",
     "route_type_to_mode",

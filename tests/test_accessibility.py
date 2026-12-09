@@ -177,3 +177,44 @@ def test_cli_validate_and_profile(tmp_path, capsys):
         main(["validate", str(path), "--strict"])
     main(["profile", str(path), "--date", "2026-12-09", "--span"])
     assert "M1" in capsys.readouterr().out
+
+
+def test_matrix_places_points_on_their_street():
+    nodes, edges = _street()
+    # an island: a footpath of two nodes, cut off from the street
+    nodes = pd.concat(
+        [
+            nodes,
+            gpd.GeoDataFrame(
+                {"m_nodeID": [5, 6], "layer": "ped"},
+                geometry=[Point(150, 45), Point(250, 45)],
+                crs=CRS,
+            ),
+        ],
+        ignore_index=True,
+    )
+    edges = pd.concat(
+        [
+            edges,
+            gpd.GeoDataFrame(
+                {"u": [5], "v": [6], "time_wt": 1.25},
+                geometry=[LineString([(150, 45), (250, 45)])],
+                crs=CRS,
+            ),
+        ],
+        ignore_index=True,
+    )
+    places = gpd.GeoDataFrame(
+        geometry=[Point(120, 10), Point(180, -10), Point(300, 0), Point(200, 40)],
+        crs=CRS,
+        index=["p", "q", "r", "s"],
+    )
+    times = ga.travel_time_matrix(nodes, edges, places, places, cutoff=10).set_index(
+        ["origin", "destination"]
+    )["time"]
+    minute = 60 / 4800  # per metre
+    assert times["p", "q"] == pytest.approx(80 * minute)  # along their street
+    assert times["p", "r"] == pytest.approx((10 + 180) * minute)  # not to node 1 and back
+    assert times["q", "q"] == 0
+    # s is nearer the island, but is placed on the street, 40 m away
+    assert times["s", "r"] == pytest.approx((40 + 100) * minute)

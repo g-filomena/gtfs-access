@@ -5,8 +5,10 @@
 ### Accessibility and equity
 
 - New: `travel_time_matrix` gives the minutes from each origin to each destination (grid
-  cells, schools, workplaces) on a multiplex network or on foot, with the walk at both
-  ends; `cumulative_opportunities`, `gravity_accessibility` (a negative exponential with a
+  cells, schools, workplaces) on a multiplex network or on foot. Each place is put on its
+  nearest street (not the network's islands) and walks to it, then along it to either
+  end; two places on one street are joined along it, and places that coincide are 0
+  minutes apart. `cumulative_opportunities`, `gravity_accessibility` (a negative exponential with a
   half-life in minutes) and `nearest_opportunity` turn it into accessibility measures.
 - New: `lorenz_curve`, `gini` and `palma_ratio`, weighted by population if given, and
   `zonal_summary`, which averages grid values over zones by area or population.
@@ -18,7 +20,9 @@
   each destination. Its RAPTOR runs in NumPy on the walking network; `backend="r5py"` runs
   Conveyal's R5 instead, from an OpenStreetMap extract (`pip install gtfs-access[r5]`). On
   central Liverpool the two agree with a correlation of 0.99 and a median difference of 0.8
-  minutes (`validation/liverpool_r5.py`).
+  minutes (`validation/liverpool_r5.py`). The trips of the day before count at their times
+  past midnight (a night bus at `25:10:00` leaves at 01:10). R5 takes feeds already read
+  too, written for it to a temporary archive.
 
 ### Population
 
@@ -41,6 +45,7 @@
   timed stops of the trip, by `shape_dist_traveled` when given
   (`interpolate_stop_times`). Those stops lost their services before.
 - New: `validate_feed` lists what in a feed the analyses would miss or get wrong.
+- New: `write_feed` writes a feed back as a GTFS archive.
 - New: `service_profile` (trips through the day, by mode or route, starting or in
   service) and `service_span` (first and last trip of each route).
 - New: `minutes_to_gtfs_time`.

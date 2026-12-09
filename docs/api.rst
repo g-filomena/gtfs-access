@@ -67,6 +67,7 @@ turns the trips of ``frequencies.txt`` into one trip per departure.
 
    load_feeds
    read_feed
+   write_feed
    validate_feed
    feed_to_gdfs
    interpolate_stop_times

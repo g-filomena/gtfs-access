@@ -18,17 +18,26 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 
-from .network import assign_nearest_node, network_distances
+from .network import _mainland, _point_keys, _snap, network_distances
 
 
-def _snapped(points: gpd.GeoDataFrame, nodes: gpd.GeoDataFrame, node_id: str) -> pd.DataFrame:
-    located = gpd.GeoDataFrame(
-        {"label": points.index.to_numpy()},
-        geometry=points.to_crs(nodes.crs).geometry.centroid.to_numpy(),
-        crs=nodes.crs,
+def _street_ends(snapped: pd.DataFrame, minutes: np.ndarray, to_minutes: float) -> pd.DataFrame:
+    """The two ends of each point's street, with the minutes to each: on foot to the street,
+    then along it at the street's own cost."""
+    share = (snapped["along"] / snapped["length"]).clip(0, 1).fillna(0.0).to_numpy()
+    cost = minutes[snapped["edge"].to_numpy()]
+    off = snapped["off"].to_numpy() * to_minutes
+    return pd.concat(
+        [
+            pd.DataFrame(
+                {"label": snapped["label"], "node": snapped["u"], "snap": off + share * cost}
+            ),
+            pd.DataFrame(
+                {"label": snapped["label"], "node": snapped["v"], "snap": off + (1 - share) * cost}
+            ),
+        ],
+        ignore_index=True,
     )
-    located = assign_nearest_node(located, nodes, node_id=node_id, distance_column="snap")
-    return pd.DataFrame(located[["label", "node", "snap"]])
 
 
 def travel_time_matrix(
@@ -46,10 +55,14 @@ def travel_time_matrix(
     """Travel times, in minutes, from each origin to each destination within ``cutoff``.
 
     Origins and destinations (points, or polygons at their centroid, such as grid cells)
-    are snapped to the nearest node of ``layer`` (the walking network of a multiplex; all
-    nodes if ``None``), and the straight-line distance to it is walked at
-    ``walking_speed`` (metres per hour) at both ends. On a multiplex the times include the
-    expected waits (``weight="time_wt"``), and rides run in their own direction.
+    are placed on their nearest street of ``layer`` (the walking network of a multiplex; all
+    two-way edges if ``None``), as :func:`timetable_travel_time_matrix` does: the way to
+    the street is walked in a straight line at ``walking_speed`` (metres per hour), and the
+    way along it, to either end, costs its share of the street's ``weight``. Two places on
+    the same street are joined along it, and places that coincide are 0 minutes apart.
+    Streets on the network's islands (parts with less than 1% of its nodes, or 40) are left
+    out, since nothing is reached from them. On a multiplex the times include the expected
+    waits (``weight="time_wt"``), and rides run in their own direction.
 
     Returns
     -------
@@ -57,31 +70,76 @@ def travel_time_matrix(
         ``origin`` and ``destination`` (the index labels of ``origins`` and
         ``destinations``) and ``time``, for the pairs within ``cutoff``.
     """
-    candidates = nodes_gdf
-    if layer is not None and "layer" in nodes_gdf.columns:
-        candidates = nodes_gdf.loc[nodes_gdf["layer"].eq(layer)]
-    if candidates.empty:
-        raise ValueError(f"no nodes in layer {layer!r}")
-    start = _snapped(origins, candidates, node_id).rename(
-        columns={"label": "origin", "node": "source", "snap": "snap_origin"}
-    )
-    end = _snapped(destinations, candidates, node_id).rename(
-        columns={"label": "destination", "node": "target", "snap": "snap_destination"}
-    )
+    streets = np.ones(len(edges_gdf), dtype=bool)
+    if layer is not None and "layer" in edges_gdf.columns:
+        streets &= edges_gdf["layer"].eq(layer).to_numpy()
+    if "oneway" in edges_gdf.columns:
+        streets &= ~edges_gdf["oneway"].fillna(False).astype(bool).to_numpy()
+    if not streets.any():
+        raise ValueError(f"no two-way edges in layer {layer!r}")
+    if edges_gdf.index.has_duplicates:
+        edges_gdf = edges_gdf.reset_index(drop=True)
+    mainland = edges_gdf.index.isin(_mainland(nodes_gdf, edges_gdf, node_id).index)
+    streets = edges_gdf.loc[streets & mainland]
+    to_minutes = 60.0 / walking_speed
+    minutes = streets[weight].astype(float).to_numpy() if weight in streets else None
+    fallback = streets.geometry.length.to_numpy() * to_minutes
+    minutes = fallback if minutes is None else np.where(np.isnan(minutes), fallback, minutes)
+
+    start = _snap(origins, nodes_gdf, streets, node_id)
+    end = _snap(destinations, nodes_gdf, streets, node_id)
+    start = start.loc[start["off"].mul(to_minutes).le(cutoff)]
+    end = end.loc[end["off"].mul(to_minutes).le(cutoff)]
+    start_ends = _street_ends(start, minutes, to_minutes)
+    end_ends = _street_ends(end, minutes, to_minutes)
     reach = network_distances(
         nodes_gdf,
         edges_gdf,
-        start["source"].unique(),
+        start_ends["node"].unique(),
         cutoff=cutoff,
-        targets=end["target"].unique(),
+        targets=end_ends["node"].unique(),
         node_id=node_id,
         weight=weight,
     )
-    pairs = start.merge(reach, on="source").merge(end, on="target")
-    walk = (pairs["snap_origin"] + pairs["snap_destination"]) * 60.0 / walking_speed
-    pairs["time"] = pairs["distance"] + walk
-    pairs = pairs.loc[pairs["time"].le(cutoff), ["origin", "destination", "time"]]
-    return pairs.reset_index(drop=True)
+    # to each node reached, the best of the two ends of the origin's street
+    first = start_ends.merge(reach, left_on="node", right_on="source")
+    first["time"] = first["snap"] + first["distance"]
+    first = first.groupby(["label", "target"], as_index=False)["time"].min()
+    pairs = first.merge(end_ends, left_on="target", right_on="node", suffixes=("_a", "_b"))
+    pairs["time"] = pairs["time"] + pairs["snap"]
+    same = start.merge(end, on="edge", suffixes=("_a", "_b"))
+    share = (same["along_a"] - same["along_b"]).abs() / same["length_a"]
+    same["time"] = (same["off_a"] + same["off_b"]) * to_minutes + share.fillna(0.0) * minutes[
+        same["edge"].to_numpy()
+    ]
+    here = pd.DataFrame(
+        {"label_a": np.arange(len(origins)), "key": _point_keys(origins, nodes_gdf.crs)}
+    ).merge(
+        pd.DataFrame(
+            {
+                "label_b": np.arange(len(destinations)),
+                "key": _point_keys(destinations, nodes_gdf.crs),
+            }
+        ),
+        on="key",
+    )
+    pairs = pd.concat(
+        [
+            pairs[["label_a", "label_b", "time"]],
+            same[["label_a", "label_b", "time"]],
+            here[["label_a", "label_b"]].assign(time=0.0),
+        ],
+        ignore_index=True,
+    )
+    pairs = pairs.loc[pairs["time"].le(cutoff)]
+    pairs = pairs.groupby(["label_a", "label_b"], as_index=False)["time"].min()
+    return pd.DataFrame(
+        {
+            "origin": origins.index.to_numpy()[pairs["label_a"].to_numpy()],
+            "destination": destinations.index.to_numpy()[pairs["label_b"].to_numpy()],
+            "time": pairs["time"].to_numpy(),
+        }
+    )
 
 
 def _weights(

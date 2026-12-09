@@ -191,6 +191,35 @@ def read_feed(
     return feed
 
 
+def _gtfs_text(table: pd.DataFrame) -> pd.DataFrame:
+    """A table as GTFS text: no geometry, and whole numbers without a decimal point."""
+    table = pd.DataFrame(table).drop(columns="geometry", errors="ignore")
+    for column in table.columns:
+        values = table[column]
+        if pd.api.types.is_float_dtype(values):
+            present = values.dropna()
+            if len(present) and np.equal(np.mod(present, 1), 0).all():
+                table[column] = values.astype("Int64")
+    return table
+
+
+def write_feed(feed: Feed, path: str | Path) -> Path:
+    """Write a feed (as :func:`read_feed` returns) as a GTFS ZIP archive at ``path``.
+
+    Every non-empty table is written as ``<name>.txt``; the ``geometry`` of the stops is
+    left out, and numbers read as decimals (``stop_sequence``) are written whole. Returns
+    the path.
+    """
+    from zipfile import ZIP_DEFLATED
+
+    path = Path(path)
+    with ZipFile(path, "w", ZIP_DEFLATED) as archive:
+        for name, table in feed.items():
+            if isinstance(table, pd.DataFrame) and not table.empty:
+                archive.writestr(f"{name}.txt", _gtfs_text(table).to_csv(index=False))
+    return path
+
+
 def _blank(values: pd.Series) -> pd.Series:
     return values.isna() | values.astype(str).str.strip().eq("")
 
