@@ -159,21 +159,37 @@ def ghsl_source(row: int, column: int, epoch: int = 2025) -> DataSource:
     )
 
 
-def istat_source(region: int) -> DataSource:
-    """The census sections of an Italian region (ISTAT, basi territoriali 2021)."""
-    return DataSource(
-        key=f"istat_sections_2021_r{region:02d}",
-        title=f"Basi territoriali 2021, sezioni di censimento (regione {region:02d})",
-        publisher="Istituto Nazionale di Statistica (ISTAT)",
-        page="https://www.istat.it/notizia/basi-territoriali-e-variabili-censuarie/",
-        licence=CC_BY_4[0],
-        licence_url=CC_BY_4[1],
-        attribution="Fonte: ISTAT, Basi territoriali e variabili censuarie 2021 (CC BY 4.0).",
-        filename=f"istat_R{region:02d}_21.zip",
-        url=f"https://www.istat.it/storage/cartografia/basi_territoriali/2021/R{region:02d}_21.zip",
-        coverage="The census sections of the region in WGS 84 / UTM 32N, with residents "
-        "(POP21) and households (FAM21) on 31 December 2021",
-    )
+def istat_source(region: int, year: int = 2021) -> DataSource:
+    """The census sections of an Italian region (ISTAT, basi territoriali 2021 or 2011)."""
+    if year == 2021:
+        return DataSource(
+            key=f"istat_sections_2021_r{region:02d}",
+            title=f"Basi territoriali 2021, sezioni di censimento (regione {region:02d})",
+            publisher="Istituto Nazionale di Statistica (ISTAT)",
+            page="https://www.istat.it/notizia/basi-territoriali-e-variabili-censuarie/",
+            licence=CC_BY_4[0],
+            licence_url=CC_BY_4[1],
+            attribution="Fonte: ISTAT, Basi territoriali e variabili censuarie 2021 (CC BY 4.0).",
+            filename=f"istat_R{region:02d}_21.zip",
+            url=f"https://www.istat.it/storage/cartografia/basi_territoriali/2021/R{region:02d}_21.zip",
+            coverage="The census sections of the region in WGS 84 / UTM 32N, with residents "
+            "(POP21) and households (FAM21) on 31 December 2021",
+        )
+    if year == 2011:
+        return DataSource(
+            key=f"istat_sections_2011_r{region:02d}",
+            title=f"Basi territoriali 2011, sezioni di censimento (regione {region:02d})",
+            publisher="Istituto Nazionale di Statistica (ISTAT)",
+            page="https://www.istat.it/notizia/basi-territoriali-e-variabili-censuarie/",
+            licence=CC_BY_4[0],
+            licence_url=CC_BY_4[1],
+            attribution="Fonte: ISTAT, Basi territoriali e variabili censuarie 2011 (CC BY 4.0).",
+            filename=f"istat_R{region:02d}_11_WGS84.zip",
+            url="https://www.istat.it/storage/cartografia/basi_territoriali/WGS_84_UTM/2011/"
+            f"R{region:02d}_11_WGS84.zip",
+            coverage="The census sections of the region in 2011, in WGS 84 / UTM 32N",
+        )
+    raise ValueError("year must be 2021 or 2011")
 
 
 SOURCES: dict[str, DataSource] = {
@@ -181,6 +197,7 @@ SOURCES: dict[str, DataSource] = {
     for source in [
         *(bods_source(region) for region in BODS_REGIONS),
         *(istat_source(region) for region in range(1, 21)),
+        *(istat_source(region, 2011) for region in range(1, 21)),
         DataSource(
             key="eurostat_population_2021",
             title="Census 2021 population grid, 1 km (GEOSTAT)",
@@ -208,6 +225,34 @@ SOURCES: dict[str, DataSource] = {
             url="https://www.nomisweb.co.uk/output/census/2021/census2021-ts001.zip",
             coverage="Usual residents of England and Wales by Output Area, LSOA, MSOA and "
             "local authority, 21 March 2021",
+        ),
+        DataSource(
+            key="ons_census_2021_wp001",
+            title="Census 2021, WP001: workplace population",
+            publisher="Office for National Statistics, through Nomis",
+            page="https://www.nomisweb.co.uk/sources/census_2021_wp",
+            licence=OGL_V3[0],
+            licence_url=OGL_V3[1],
+            attribution="Source: Office for National Statistics licensed under the Open "
+            "Government Licence v3.0 (Census 2021).",
+            filename="census2021-wp001.zip",
+            url="https://www.nomisweb.co.uk/output/census/2021/wp001.zip",
+            coverage="Usual residents aged 16 and over working in each Output Area, LSOA, "
+            "MSOA and local authority of England and Wales, 21 March 2021",
+        ),
+        DataSource(
+            key="istat_workplaces_2011",
+            title="9° Censimento dell'industria e dei servizi 2011: dati per sezione di censimento",
+            publisher="Istituto Nazionale di Statistica (ISTAT)",
+            page="https://www.istat.it/notizia/basi-territoriali-e-variabili-censuarie/",
+            licence=CC_BY_4[0],
+            licence_url=CC_BY_4[1],
+            attribution="Fonte: ISTAT, 9° Censimento dell'industria e dei servizi e "
+            "Censimento delle istituzioni non profit, 2011 (CC BY 4.0).",
+            filename="istat_dati-sce_2011.zip",
+            url="https://www.istat.it/storage/cartografia/variabili-censuarie/dati-sce_2011.zip",
+            coverage="Local units and workers (addetti) of firms, public institutions and "
+            "non-profits by 2011 census section and ATECO group, by region",
         ),
         DataSource(
             key="milano_atm",

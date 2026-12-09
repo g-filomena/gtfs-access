@@ -18,6 +18,7 @@ Two backends give the same table:
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -26,7 +27,10 @@ from pathlib import Path
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import shapely
+from shapely.geometry.base import BaseGeometry
 
+from .grid import create_hex_grid, create_square_grid
 from .gtfs import (
     _stop_time,
     common_service_date,
@@ -38,7 +42,8 @@ from .gtfs import (
     services_on_date,
     write_feed,
 )
-from .network import _ends, _mainland, _point_keys, _snap, network_distances
+from .modes import route_type_to_mode
+from .network import _mainland, _point_keys, _snap, _walks
 
 _OFFSET = 1.0e5  # minutes: larger than any time of a day's timetable
 
@@ -50,6 +55,7 @@ class _Pattern:
     arrivals: np.ndarray  # trips x stops, minutes, each column ascending
     padded: np.ndarray  # the arrivals, and a row of inf for "no trip"
     flat: np.ndarray  # departures column by column, column j offset by j * _OFFSET
+    trips: np.ndarray  # the trip key of each row
 
 
 def _fifo_groups(departures: np.ndarray, arrivals: np.ndarray) -> list[np.ndarray]:
@@ -70,23 +76,48 @@ def _fifo_groups(departures: np.ndarray, arrivals: np.ndarray) -> list[np.ndarra
     return [np.asarray(group) for group in groups]
 
 
-def _pattern(stops: np.ndarray, departures: np.ndarray, arrivals: np.ndarray) -> _Pattern:
+def _pattern(stops, departures, arrivals, trips) -> _Pattern:
     offsets = np.arange(len(stops)) * _OFFSET
     flat = (departures + offsets).T.ravel()
     padded = np.vstack([arrivals, np.full((1, len(stops)), np.inf)])
-    return _Pattern(stops, departures, arrivals, padded, flat)
+    return _Pattern(stops, departures, arrivals, padded, flat, np.asarray(trips))
 
 
 _MARGIN = 180.0  # minutes read beyond the window, so that the trips crossing it are whole
 
 
-def _read_timetable(feeds, date: dt.date, window: tuple[float, float]):
-    """The stops, and the stop times of the trips running on ``date`` that cross ``window``.
+def _wheelchair_ok(codes: pd.Series, wheelchair) -> pd.Series:
+    """Usable in a wheelchair: GTFS 1 is yes, 2 no, 0 or blank unknown (usable unless strict)."""
+    return codes.eq(1) if wheelchair == "strict" else codes.ne(2)
 
-    Trips are kept whole: cut at the window, each would follow a sequence of stops of its
-    own, and RAPTOR scans each sequence (pattern) once per round. The trips of the day
-    before count too, at their times past midnight (``25:10:00`` is 01:10 on ``date``):
-    the night buses of the evening before, a train that left before midnight.
+
+def _wheelchair_codes(table: pd.DataFrame, column: str) -> pd.Series:
+    if column not in table:
+        return pd.Series(0, index=table.index)
+    return pd.to_numeric(table[column], errors="coerce").fillna(0).astype(int)
+
+
+def _stop_wheelchair(stops: pd.DataFrame) -> pd.Series:
+    """``wheelchair_boarding`` of each stop, or its station's where unknown (as GTFS says)."""
+    own = _wheelchair_codes(stops, "wheelchair_boarding")
+    if "parent_station" in stops:
+        by_id = pd.Series(own.to_numpy(), index=stops["stop_id"].astype(str))
+        by_id = by_id[~by_id.index.duplicated()]
+        parent = stops["parent_station"].astype(str).map(by_id).fillna(0).astype(int)
+        own = own.where(own.ne(0), parent)
+    return own
+
+
+def _read_timetable(feeds, date: dt.date, window: tuple[float, float], wheelchair=False):
+    """The stops, the stop times, the trips and the listed transfers of ``feeds``.
+
+    The stop times are those of the trips running on ``date`` that cross ``window``. Trips
+    are kept whole: cut at the window, each would follow a sequence of stops of its own,
+    and RAPTOR scans each sequence (pattern) once per round. The trips of the day before
+    count too, at their times past midnight (``25:10:00`` is 01:10 on ``date``): the night
+    buses of the evening before, a train that left before midnight. With ``wheelchair``,
+    the trips and stops known not to be accessible are left out (``"strict"``: all but
+    those known to be).
     """
     start, end = window
     gtfs_window = None
@@ -97,7 +128,7 @@ def _read_timetable(feeds, date: dt.date, window: tuple[float, float]):
             minutes_to_gtfs_time(end + _MARGIN),
         )
     days = ((0, date), (1, date - dt.timedelta(days=1)))  # how many days before ``date``
-    stop_frames, time_frames = [], []
+    stop_frames, time_frames, trip_frames, transfer_frames = [], [], [], []
     for number, feed in enumerate(feeds):
         if isinstance(feed, Mapping):
             feed = dict(feed)
@@ -106,10 +137,19 @@ def _read_timetable(feeds, date: dt.date, window: tuple[float, float]):
         else:
             feed = read_feed(feed, time_window=gtfs_window, shapes=False)
         trips = feed["trips"]
+        stops = feed["stops"]
+        if wheelchair:
+            trips = trips.loc[
+                _wheelchair_ok(_wheelchair_codes(trips, "wheelchair_accessible"), wheelchair)
+            ]
+            stops = stops.loc[_wheelchair_ok(_stop_wheelchair(stops), wheelchair)]
         running = {back: services_on_date(feed, day) for back, day in days}
         either = trips["service_id"].astype(str).isin(set().union(*running.values()))
         stop_times = feed["stop_times"]
-        stop_times = stop_times.loc[stop_times["trip_id"].isin(trips.loc[either, "trip_id"])]
+        stop_times = stop_times.loc[
+            stop_times["trip_id"].isin(trips.loc[either, "trip_id"])
+            & stop_times["stop_id"].astype(str).isin(stops["stop_id"].astype(str))
+        ]
         stop_times = pd.DataFrame(
             {
                 "trip_id": stop_times["trip_id"].astype(str),
@@ -119,6 +159,12 @@ def _read_timetable(feeds, date: dt.date, window: tuple[float, float]):
                 "departure": gtfs_time_to_minutes(_stop_time(stop_times, "departure_time")),
             }
         ).dropna()
+        routes = feed["routes"]
+        described = trips.assign(trip_id=trips["trip_id"].astype(str)).merge(
+            routes.drop(columns=[c for c in ("agency_id",) if c in routes]),
+            on="route_id",
+            how="left",
+        )
         for back, services in running.items():
             ids = trips.loc[trips["service_id"].astype(str).isin(services), "trip_id"]
             day = stop_times.loc[stop_times["trip_id"].isin(ids.astype(str))]
@@ -131,26 +177,70 @@ def _read_timetable(feeds, date: dt.date, window: tuple[float, float]):
             span = day.groupby("trip").agg(first=("departure", "min"), last=("arrival", "max"))
             crossing = span.index[span["first"].le(end) & span["last"].ge(start)]
             time_frames.append(day.loc[day["trip"].isin(crossing)])
-        stops = feed["stops"]
+            keys = pd.Series(crossing, dtype=str)
+            trip_ids = keys.str.split(":", n=2).str[2]
+            info = described.drop_duplicates("trip_id").set_index("trip_id").reindex(trip_ids)
+            trip_frames.append(
+                pd.DataFrame(
+                    {
+                        "trip": keys.to_numpy(),
+                        "trip_id": trip_ids.to_numpy(),
+                        "route_id": info.get("route_id", pd.Series(index=info.index)).to_numpy(),
+                        "route_short_name": info.get(
+                            "route_short_name", pd.Series(index=info.index)
+                        ).to_numpy(),
+                        "route_type": info.get(
+                            "route_type", pd.Series(index=info.index)
+                        ).to_numpy(),
+                        "headsign": info.get(
+                            "trip_headsign", pd.Series(index=info.index)
+                        ).to_numpy(),
+                    }
+                )
+            )
         stop_frames.append(
             pd.DataFrame(
                 {
                     "stop": f"{number}:" + stops["stop_id"].astype(str),
+                    "stop_id": stops["stop_id"].astype(str),
+                    "stop_name": stops["stop_name"].astype(str)
+                    if "stop_name" in stops
+                    else stops["stop_id"].astype(str),
                     "lon": pd.to_numeric(stops["stop_lon"], errors="coerce"),
                     "lat": pd.to_numeric(stops["stop_lat"], errors="coerce"),
                 }
             )
         )
+        listed = feed.get("transfers")
+        if isinstance(listed, pd.DataFrame) and not listed.empty:
+            transfer_frames.append(
+                pd.DataFrame(
+                    {
+                        "from": f"{number}:" + listed["from_stop_id"].astype(str),
+                        "to": f"{number}:" + listed["to_stop_id"].astype(str),
+                        "type": pd.to_numeric(listed.get("transfer_type"), errors="coerce")
+                        .fillna(0)
+                        .astype(int),
+                        "min_time": pd.to_numeric(listed.get("min_transfer_time"), errors="coerce"),
+                    }
+                )
+            )
     stop_times = pd.concat(time_frames, ignore_index=True)
-    stops = pd.concat(stop_frames, ignore_index=True).dropna()
+    stops = pd.concat(stop_frames, ignore_index=True).dropna(subset=["lon", "lat"])
     stops = stops.loc[stops["stop"].isin(stop_times["stop"].unique())].drop_duplicates("stop")
     stops = gpd.GeoDataFrame(
-        stops[["stop"]].reset_index(drop=True),
+        stops[["stop", "stop_id", "stop_name"]].reset_index(drop=True),
         geometry=gpd.points_from_xy(stops["lon"], stops["lat"]),
         crs=4326,
     )
     stop_times = stop_times.loc[stop_times["stop"].isin(stops["stop"])]
-    return stops, stop_times
+    trips = pd.concat(trip_frames, ignore_index=True).drop_duplicates("trip")
+    transfers = (
+        pd.concat(transfer_frames, ignore_index=True)
+        if transfer_frames
+        else pd.DataFrame(columns=["from", "to", "type", "min_time"])
+    )
+    return stops, stop_times, trips.set_index("trip"), transfers
 
 
 def _patterns(stop_times: pd.DataFrame, stop_index: pd.Index) -> list[_Pattern]:
@@ -173,6 +263,7 @@ def _patterns(stop_times: pd.DataFrame, stop_index: pd.Index) -> list[_Pattern]:
     arrivals_all = stop_times["arrival"].to_numpy(float)
     stops_all = stop_times["s"].to_numpy()
 
+    keys = order.index.to_numpy()
     patterns = []
     sizes = order.groupby("pattern", sort=True).size()
     lengths = stop_times.groupby("_rank", sort=True).size().to_numpy()
@@ -185,45 +276,12 @@ def _patterns(stop_times: pd.DataFrame, stop_index: pd.Index) -> list[_Pattern]:
         arrivals = arrivals_all[position : position + rows].reshape(count, length)
         stops = stops_all[position : position + length]
         arrivals = np.minimum(arrivals, departures)  # a vehicle leaves once it has come
+        trips = keys[trip : trip + count]
         for group in _fifo_groups(departures, arrivals):
-            patterns.append(_pattern(stops, departures[group], arrivals[group]))
+            patterns.append(_pattern(stops, departures[group], arrivals[group], trips[group]))
         position += rows
         trip += count
     return patterns
-
-
-def _walks(nodes, edges, start: pd.DataFrame, end: pd.DataFrame, metres: float, node_id: str):
-    """Walking distances, in metres, between two sets of snapped points, within ``metres``.
-
-    Through the ends of their streets, or along the street when both are on the same one.
-    A pair may come more than once: the shortest counts. Points farther than ``metres``
-    from any street (stops outside the network) are out of reach.
-    """
-    start = start.loc[start["off"].le(metres)]
-    end = end.loc[end["off"].le(metres)]
-    start_ends, end_ends = _ends(start), _ends(end)
-    reach = network_distances(
-        nodes,
-        edges,
-        start_ends["node"].unique(),
-        cutoff=metres,
-        targets=end_ends["node"].unique(),
-        node_id=node_id,
-        oneway=None,
-    )
-    pairs = start_ends.merge(reach, left_on="node", right_on="source").merge(
-        end_ends, left_on="target", right_on="node", suffixes=("_a", "_b")
-    )
-    pairs["metres"] = pairs["snap_a"] + pairs["distance"] + pairs["snap_b"]
-    same = start.merge(end, on="edge", suffixes=("_a", "_b"))
-    same["metres"] = same["off_a"] + (same["along_a"] - same["along_b"]).abs() + same["off_b"]
-    pairs = pd.concat(
-        [pairs[["label_a", "label_b", "metres"]], same[["label_a", "label_b", "metres"]]],
-        ignore_index=True,
-    )
-    pairs = pairs.loc[pairs["metres"].le(metres)]
-    pairs = pairs.groupby(["label_a", "label_b"], as_index=False)["metres"].min()
-    return pairs.rename(columns={"label_a": "a", "label_b": "b"})
 
 
 def _min_plus(labels, source, target, weight, width: int, *, active=None, budget=1.0e7):
@@ -342,6 +400,7 @@ def _prune(access, patterns, transfers, egress, start, deadline, max_rides, n_st
                     index[pattern.stops[columns]],
                     pattern.departures[:, columns],
                     pattern.arrivals[:, columns],
+                    pattern.trips,
                 )
             )
 
@@ -357,176 +416,259 @@ def _prune(access, patterns, transfers, egress, start, deadline, max_rides, n_st
     return keep, index, kept, remap(transfers), remap(egress, sources_only=True)
 
 
-def _window(departure, window: float) -> tuple[float, float]:
-    start = gtfs_time_to_minutes(departure) if isinstance(departure, str) else float(departure)
-    if np.isnan(start):
-        raise ValueError(f"invalid departure time {departure!r}")
-    return start, start + float(window)
+@dataclass(repr=False)
+class Timetable:
+    """A day's timetable on a walking network, prepared for routing by :func:`prepare_timetable`.
+
+    Reading the feeds, grouping the trips and finding the walks between stops is done once;
+    :func:`timetable_travel_time_matrix`, :func:`timetable_itinerary` and
+    :func:`timetable_isochrone_grid` then route on it at any time within ``span``.
+    """
+
+    date: dt.date
+    span: tuple[float, float]  # minutes after midnight: the trips running between the two
+    stops: gpd.GeoDataFrame  # stop (key), stop_id, stop_name
+    trips: pd.DataFrame  # by trip key: trip_id, route_id, route_short_name, route_type
+    patterns: list
+    transfers: tuple  # walks between stops: source, target, minutes (sorted by target)
+    nodes: gpd.GeoDataFrame
+    edges: gpd.GeoDataFrame
+    streets: gpd.GeoDataFrame  # the edges off the network's islands
+    snapped_stops: pd.DataFrame
+    node_id: str
+    walking_speed: float
+    wheelchair: bool | str
+
+    def __repr__(self) -> str:
+        first, last = (minutes_to_gtfs_time(value) for value in self.span)
+        return (
+            f"Timetable({self.date}, {first}-{last}: {len(self.stops)} stops, "
+            f"{len(self.trips)} trips, {len(self.patterns)} patterns)"
+        )
 
 
-def _summarise(times: np.ndarray, percentiles: Sequence[int], max_time: float) -> dict:
-    """Percentiles over the departures (axis 1) of origins x departures x destinations."""
-    finite = np.where(np.isfinite(times), times, 1.0e9)
-    values = np.percentile(finite, list(percentiles), axis=1, method="linear")
-    return {
-        p: np.where(value <= max_time, value, np.nan)
-        for p, value in zip(percentiles, values, strict=True)
-    }
+def _listed_transfers(
+    footpaths, listed, stop_index, nodes, edges, snapped, metres, node_id, to_minutes
+):
+    """The walks between stops, with the transfers of ``transfers.txt``.
+
+    Type 3 (not possible) removes a walk; types 0, 1 and 2 make sure there is one, however
+    far (up to ``metres``), and type 2 makes it last ``min_transfer_time`` at least.
+    Transfers at a single stop are left out: RAPTOR's ``board_slack`` stands for them.
+    """
+    if listed.empty:
+        return footpaths
+    listed = listed.assign(
+        a=stop_index.get_indexer(listed["from"]), b=stop_index.get_indexer(listed["to"])
+    )
+    listed = listed.loc[listed["a"].ge(0) & listed["b"].ge(0) & listed["a"].ne(listed["b"])]
+    if listed.empty:
+        return footpaths
+    pairs = pd.MultiIndex.from_frame(footpaths[["a", "b"]])
+    forbidden = pd.MultiIndex.from_frame(listed.loc[listed["type"].eq(3), ["a", "b"]])
+    allowed = listed.loc[listed["type"].isin([0, 1, 2])].drop_duplicates(["a", "b"], keep="last")
+    if not allowed.empty:
+        walks = _walks(
+            nodes,
+            edges,
+            snapped.loc[snapped["label"].isin(allowed["a"])],
+            snapped.loc[snapped["label"].isin(allowed["b"])],
+            metres,
+            node_id,
+        )
+        allowed = allowed.merge(walks, on=["a", "b"], how="left")
+        least = (allowed["min_time"] / 60.0).where(allowed["type"].eq(2))
+        allowed["minutes"] = np.fmax(allowed["metres"] * to_minutes, least)
+        allowed = allowed.dropna(subset=["minutes"])
+    else:
+        allowed = allowed.assign(minutes=pd.Series(dtype=float))
+    replaced = forbidden.append(pd.MultiIndex.from_frame(allowed[["a", "b"]]))
+    footpaths = footpaths.loc[~pairs.isin(replaced)]
+    return pd.concat([footpaths, allowed[["a", "b", "minutes"]]], ignore_index=True)
 
 
-def _columns(percentiles: Sequence[int]) -> dict[int, str]:
-    return {p: "time" if p == 50 else f"time_p{p}" for p in percentiles}
-
-
-def timetable_travel_time_matrix(
+def prepare_timetable(
     feeds: Sequence[str | Path | Mapping[str, pd.DataFrame]],
-    nodes_gdf: gpd.GeoDataFrame | None,
-    edges_gdf: gpd.GeoDataFrame | None,
-    origins: gpd.GeoDataFrame,
-    destinations: gpd.GeoDataFrame,
+    nodes_gdf: gpd.GeoDataFrame,
+    edges_gdf: gpd.GeoDataFrame,
     *,
     date: dt.date | None = None,
-    departure: str | float = "08:00:00",
-    window: float = 60.0,
-    step: float = 5.0,
-    max_time: float = 60.0,
-    max_rides: int = 4,
-    board_slack: float = 1.0,
+    start: str | float = "06:00:00",
+    end: str | float = "10:00:00",
     walking_speed: float = 4800.0,
-    max_walk: float | None = None,
     transfer_distance: float = 500.0,
-    percentiles: Sequence[int] = (50,),
+    wheelchair: bool | str = False,
     node_id: str = "nodeID",
-    backend: str = "raptor",
-    osm_pbf: str | Path | None = None,
-    chunk_size: int | None = None,
-) -> pd.DataFrame:
-    """Travel times on the timetable, in minutes, from each origin to each destination.
-
-    Leaving each origin every ``step`` minutes from ``departure`` for ``window`` minutes,
-    the earliest arrival at each destination is found with walks and up to ``max_rides``
-    rides on the trips that run on ``date``; the travel times are then summarised over the
-    departures by their ``percentiles``. A destination reached on foot alone counts too.
+) -> Timetable:
+    """Read a day's timetable and place it on the walking network, once, for routing.
 
     Parameters
     ----------
     feeds
-        GTFS archives or folders, or feeds already read (``read_feed``; ``"r5py"`` gets
-        them written to a temporary archive). The trips of the day before ``date`` count
-        at their times past midnight (``25:10:00`` is 01:10).
+        GTFS archives or folders, or feeds already read (``read_feed``). The trips of the
+        day before ``date`` count at their times past midnight (``25:10:00`` is 01:10).
     nodes_gdf, edges_gdf
         The walking network (as :func:`walk_network` returns: edges with ``u`` and ``v``),
-        in a projected CRS. Origins, destinations and stops are placed on their nearest
-        street, and the way to it is walked; not on the network's islands (parts with less
-        than 1% of its nodes, or 40), from which nothing is reached. Not used by ``"r5py"``.
-    origins, destinations
-        Points, or polygons at their centroid (grid cells); identified by their index.
+        in a projected CRS. Stops (and later origins and destinations) are placed on their
+        nearest street, and the way to it is walked; not on the network's islands (parts
+        with less than 1% of its nodes, or 40), from which nothing is reached.
     date
-        The day of the timetable; by default, a weekday on which all the feeds run in full
+        The day; by default, a weekday on which all the feeds run in full
         (:func:`common_service_date`).
-    departure, window, step
-        The first departure (a GTFS time or minutes after midnight), the minutes of the
-        window, and the minutes between departures (R5 departs every minute).
-    max_time, max_rides
-        The longest trip, in minutes, and the most rides in it.
-    board_slack
-        Minutes between reaching a stop and boarding a trip there, as R5's (1).
+    start, end
+        The trips running between these times (GTFS times or minutes after midnight) are
+        kept: routing then works for journeys within them, departures and arrivals.
     walking_speed
         Metres per hour (4.8 km/h, as PTAL).
-    max_walk
-        The longest walk, in metres, to the first stop, from the last stop, or on foot alone;
-        by default as far as ``max_time`` allows.
     transfer_distance
-        The longest walk between two stops, in metres, to change.
-    percentiles
-        Of the travel times over the departures; 50 gives ``time``, others
-        ``time_p<percentile>``.
-    backend
-        ``"raptor"`` or ``"r5py"`` (which needs ``osm_pbf``).
-    chunk_size
-        The origins routed at once, which bounds memory; chosen from the network if
-        ``None``.
-
-    Returns
-    -------
-    pandas.DataFrame
-        ``origin``, ``destination`` (index labels) and the percentile columns, for the
-        pairs reached within ``max_time`` at any of them (NaN at the others).
+        The longest walk between two stops, in metres, to change. The transfers of
+        ``transfers.txt`` are added however far (up to 1 km more), at their
+        ``min_transfer_time`` if longer, and those marked impossible removed.
+    wheelchair
+        ``True`` leaves out the stops and trips known not to be accessible
+        (``wheelchair_boarding`` and ``wheelchair_accessible`` 2, a stop taking its
+        station's when unknown); ``"strict"`` keeps only those known to be (1). Walks are
+        not checked for steps.
     """
-    percentiles = sorted({int(p) for p in percentiles} | ({50} if not percentiles else set()))
     feeds = list(feeds)
     if date is None:
         date = common_service_date(feeds)
-    start, end = _window(departure, window)
-    if backend == "r5py":
-        return _r5py_matrix(
-            feeds,
-            origins,
-            destinations,
-            osm_pbf=osm_pbf,
-            date=date,
-            start=start,
-            window=window,
-            max_time=max_time,
-            max_rides=max_rides,
-            walking_speed=walking_speed,
-            max_walk=max_walk,
-            percentiles=percentiles,
-        )
-    if backend != "raptor":
-        raise ValueError("backend must be 'raptor' or 'r5py'")
-    if nodes_gdf is None or edges_gdf is None:
-        raise ValueError("the raptor backend needs the walking network (nodes_gdf, edges_gdf)")
     if not nodes_gdf.crs or not nodes_gdf.crs.is_projected:
         raise ValueError("the walking network must be in a projected CRS, in metres")
-
-    walk_limit = max_time * walking_speed / 60.0
-    if max_walk is not None:
-        walk_limit = min(walk_limit, float(max_walk))
-    stops, stop_times = _read_timetable(feeds, date, (start, end + max_time))
+    if wheelchair not in (False, True, "strict"):
+        raise ValueError("wheelchair must be False, True or 'strict'")
+    span = (_minutes(start), _minutes(end))
+    if span[1] <= span[0]:
+        raise ValueError("end must come after start")
+    stops, stop_times, trips, listed = _read_timetable(feeds, date, span, wheelchair)
     stop_index = pd.Index(stops["stop"])
     patterns = _patterns(stop_times, stop_index)
-
-    mainland = _mainland(nodes_gdf, edges_gdf, node_id)
-    snapped_stops = _snap(stops, nodes_gdf, mainland, node_id)
-    snapped_origins = _snap(origins, nodes_gdf, mainland, node_id)
-    snapped_destinations = _snap(destinations, nodes_gdf, mainland, node_id)
+    streets = _mainland(nodes_gdf, edges_gdf, node_id)
+    snapped = _snap(stops, nodes_gdf, streets, node_id)
     to_minutes = 60.0 / walking_speed
-
-    transfers = _walks(
-        nodes_gdf, edges_gdf, snapped_stops, snapped_stops, transfer_distance, node_id
+    footpaths = _walks(nodes_gdf, edges_gdf, snapped, snapped, transfer_distance, node_id)
+    footpaths = footpaths.loc[footpaths["a"].ne(footpaths["b"])]
+    footpaths = footpaths.assign(minutes=footpaths["metres"] * to_minutes)
+    footpaths = _listed_transfers(
+        footpaths[["a", "b", "minutes"]],
+        listed,
+        stop_index,
+        nodes_gdf,
+        edges_gdf,
+        snapped,
+        transfer_distance + 1000.0,
+        node_id,
+        to_minutes,
     )
-    transfers = transfers.loc[transfers["a"].ne(transfers["b"])]
-    transfers = _sorted_edges(transfers, transfers["metres"] * to_minutes)
-    access = _walks(nodes_gdf, edges_gdf, snapped_origins, snapped_stops, walk_limit, node_id)
+    used = {key for pattern in patterns for key in pattern.trips}
+    return Timetable(
+        date=date,
+        span=span,
+        stops=stops.to_crs(nodes_gdf.crs),
+        trips=trips.loc[trips.index.isin(used)],
+        patterns=patterns,
+        transfers=_sorted_edges(footpaths, footpaths["minutes"]),
+        nodes=nodes_gdf,
+        edges=edges_gdf,
+        streets=streets,
+        snapped_stops=snapped,
+        node_id=node_id,
+        walking_speed=float(walking_speed),
+        wheelchair=wheelchair,
+    )
+
+
+def _minutes(value) -> float:
+    minutes = gtfs_time_to_minutes(value) if isinstance(value, str) else float(value)
+    if np.isnan(minutes):
+        raise ValueError(f"invalid time {value!r}")
+    return float(minutes)
+
+
+def _window(departure, window: float) -> tuple[float, float]:
+    start = _minutes(departure)
+    return start, start + float(window)
+
+
+def _as_points(places, crs) -> gpd.GeoDataFrame:
+    """Places as a GeoDataFrame: a geometry (in ``crs``), a GeoSeries or a GeoDataFrame."""
+    if isinstance(places, BaseGeometry):
+        return gpd.GeoDataFrame(geometry=[places], crs=crs)
+    if isinstance(places, gpd.GeoSeries):
+        return gpd.GeoDataFrame(geometry=places)
+    return places
+
+
+def _ends_of(timetable: Timetable, points: gpd.GeoDataFrame) -> pd.DataFrame:
+    return _snap(points, timetable.nodes, timetable.streets, timetable.node_id)
+
+
+def _access(
+    timetable: Timetable, snapped_origins, snapped_destinations, origins, destinations, walk_limit
+):
+    """Walks from the origins to the stops, from the stops to the destinations, and between."""
+    tt = timetable
+    to_minutes = 60.0 / tt.walking_speed
+    access = _walks(tt.nodes, tt.edges, snapped_origins, tt.snapped_stops, walk_limit, tt.node_id)
     egress = _walks(
-        nodes_gdf, edges_gdf, snapped_destinations, snapped_stops, walk_limit, node_id
+        tt.nodes, tt.edges, snapped_destinations, tt.snapped_stops, walk_limit, tt.node_id
     ).rename(columns={"a": "b", "b": "a"})
-    egress = _sorted_edges(egress, egress["metres"] * to_minutes)
     direct = _walks(
-        nodes_gdf, edges_gdf, snapped_origins, snapped_destinations, walk_limit, node_id
+        tt.nodes, tt.edges, snapped_origins, snapped_destinations, walk_limit, tt.node_id
     )
     direct["minutes"] = direct["metres"] * to_minutes
     # an origin that is also a destination is reached at once
-    here = pd.DataFrame(
-        {"a": np.arange(len(origins)), "key": _point_keys(origins, nodes_gdf.crs)}
-    ).merge(
-        pd.DataFrame(
-            {"b": np.arange(len(destinations)), "key": _point_keys(destinations, nodes_gdf.crs)}
-        ),
+    crs = tt.nodes.crs
+    here = pd.DataFrame({"a": np.arange(len(origins)), "key": _point_keys(origins, crs)}).merge(
+        pd.DataFrame({"b": np.arange(len(destinations)), "key": _point_keys(destinations, crs)}),
         on="key",
     )
     direct = pd.concat(
         [direct, here[["a", "b"]].assign(metres=0.0, minutes=0.0)], ignore_index=True
     )
+    access = access.assign(minutes=access["metres"] * to_minutes)
+    egress = egress.assign(minutes=egress["metres"] * to_minutes)
+    return access, egress, direct
 
+
+def _query(
+    timetable: Timetable,
+    origins: gpd.GeoDataFrame,
+    destinations: gpd.GeoDataFrame,
+    *,
+    start: float,
+    end: float,
+    step: float,
+    max_time: float,
+    max_rides: int,
+    board_slack: float,
+    max_walk: float | None,
+    percentiles: Sequence[int],
+    chunk_size: int | None,
+    n_jobs: int,
+) -> pd.DataFrame:
+    tt = timetable
+    first, last = tt.span
+    if start < first - 1e-9 or end + max_time > last + 1e-9:
+        raise ValueError(
+            f"departures from {minutes_to_gtfs_time(start)} to {minutes_to_gtfs_time(end)} "
+            f"with up to {max_time:g} minutes need the trips from {minutes_to_gtfs_time(start)} "
+            f"to {minutes_to_gtfs_time(end + max_time)}: the timetable has those from "
+            f"{minutes_to_gtfs_time(first)} to {minutes_to_gtfs_time(last)}"
+        )
+    walk_limit = max_time * tt.walking_speed / 60.0
+    if max_walk is not None:
+        walk_limit = min(walk_limit, float(max_walk))
+    access, egress, direct = _access(
+        tt, _ends_of(tt, origins), _ends_of(tt, destinations), origins, destinations, walk_limit
+    )
+    egress = _sorted_edges(egress, egress["minutes"])
     times_of_day = np.arange(start, end, float(step))
-    n_stops, n_destinations = len(stops), len(destinations)
-    access_minutes = access["metres"].to_numpy() * to_minutes
+    n_stops, n_destinations = len(tt.stops), len(destinations)
     keep, index, patterns, transfers, egress = _prune(
-        (access["b"].to_numpy(), access_minutes),
-        patterns,
-        transfers,
+        (access["b"].to_numpy(), access["minutes"].to_numpy()),
+        tt.patterns,
+        tt.transfers,
         egress,
         start,
         end + max_time,
@@ -544,15 +686,14 @@ def timetable_travel_time_matrix(
     access_by_origin = access.groupby("a")
     direct_by_origin = direct.groupby("a")
     columns = _columns(percentiles)
-    out = []
-    for first in range(0, len(origins), chunk_size):
-        chunk = np.arange(first, min(first + chunk_size, len(origins)))
+
+    def route(chunk: np.ndarray) -> pd.DataFrame:
         walk = np.full((len(chunk), n_stops), np.inf)
         on_foot = np.full((len(chunk), n_destinations), np.inf)
         for row, origin in enumerate(chunk):
             if origin in access_by_origin.groups:
                 reach = access_by_origin.get_group(origin)
-                np.minimum.at(walk[row], reach["b"].to_numpy(), reach["metres"] * to_minutes)
+                np.minimum.at(walk[row], reach["b"].to_numpy(), reach["minutes"].to_numpy())
             if origin in direct_by_origin.groups:
                 reach = direct_by_origin.get_group(origin)
                 np.minimum.at(on_foot[row], reach["b"].to_numpy(), reach["minutes"].to_numpy())
@@ -582,11 +723,459 @@ def timetable_travel_time_matrix(
                 **{columns[p]: summary[p].ravel() for p in percentiles},
             }
         )
-        out.append(frame.dropna(subset=list(columns.values()), how="all"))
+        return frame.dropna(subset=list(columns.values()), how="all")
+
+    chunks = [
+        np.arange(first_row, min(first_row + chunk_size, len(origins)))
+        for first_row in range(0, len(origins), chunk_size)
+    ]
+    if n_jobs > 1 and len(chunks) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=n_jobs) as pool:
+            out = list(pool.map(route, chunks))
+    else:
+        out = [route(chunk) for chunk in chunks]
+    if not out:
+        return pd.DataFrame(columns=["origin", "destination", *columns.values()])
     matrix = pd.concat(out, ignore_index=True)
     matrix["origin"] = origins.index.to_numpy()[matrix["origin"].to_numpy()]
     matrix["destination"] = destinations.index.to_numpy()[matrix["destination"].to_numpy()]
     return matrix.reset_index(drop=True)
+
+
+def _summarise(times: np.ndarray, percentiles: Sequence[int], max_time: float) -> dict:
+    """Percentiles over the departures (axis 1) of origins x departures x destinations."""
+    finite = np.where(np.isfinite(times), times, 1.0e9)
+    values = np.percentile(finite, list(percentiles), axis=1, method="linear")
+    return {
+        p: np.where(value <= max_time, value, np.nan)
+        for p, value in zip(percentiles, values, strict=True)
+    }
+
+
+def _columns(percentiles: Sequence[int]) -> dict[int, str]:
+    return {p: "time" if p == 50 else f"time_p{p}" for p in percentiles}
+
+
+def timetable_travel_time_matrix(
+    feeds: Timetable | Sequence[str | Path | Mapping[str, pd.DataFrame]],
+    nodes_gdf: gpd.GeoDataFrame | None,
+    edges_gdf: gpd.GeoDataFrame | None,
+    origins: gpd.GeoDataFrame,
+    destinations: gpd.GeoDataFrame,
+    *,
+    date: dt.date | None = None,
+    departure: str | float | Sequence[str | float] = "08:00:00",
+    window: float = 60.0,
+    step: float = 5.0,
+    max_time: float = 60.0,
+    max_rides: int = 4,
+    board_slack: float = 1.0,
+    walking_speed: float = 4800.0,
+    max_walk: float | None = None,
+    transfer_distance: float = 500.0,
+    wheelchair: bool | str = False,
+    percentiles: Sequence[int] = (50,),
+    node_id: str = "nodeID",
+    backend: str = "raptor",
+    osm_pbf: str | Path | None = None,
+    chunk_size: int | None = None,
+    n_jobs: int = 1,
+) -> pd.DataFrame:
+    """Travel times on the timetable, in minutes, from each origin to each destination.
+
+    Leaving each origin every ``step`` minutes from ``departure`` for ``window`` minutes,
+    the earliest arrival at each destination is found with walks and up to ``max_rides``
+    rides on the trips that run on ``date``; the travel times are then summarised over the
+    departures by their ``percentiles``. A destination reached on foot alone counts too.
+
+    Parameters
+    ----------
+    feeds
+        A :class:`Timetable` (:func:`prepare_timetable`), to route on it again without
+        reading the feeds; or GTFS archives or folders, or feeds already read
+        (``read_feed``), as for :func:`prepare_timetable` (``"r5py"`` gets feeds already
+        read written to a temporary archive).
+    nodes_gdf, edges_gdf
+        The walking network, as for :func:`prepare_timetable`. Not used with a
+        :class:`Timetable` (which has its own) nor by ``"r5py"``.
+    origins, destinations
+        Points, or polygons at their centroid (grid cells); identified by their index.
+    date, walking_speed, transfer_distance, wheelchair
+        As for :func:`prepare_timetable`; a :class:`Timetable` has its own.
+    departure, window, step
+        The first departure (a GTFS time or minutes after midnight), the minutes of the
+        window, and the minutes between departures (R5 departs every minute). Several
+        departures (``["07:30:00", "12:00:00", "18:00:00"]``) give a window each, told
+        apart by a ``departure`` column: how accessibility changes through the day.
+    max_time, max_rides
+        The longest trip, in minutes, and the most rides in it.
+    board_slack
+        Minutes between reaching a stop and boarding a trip there, as R5's (1).
+    max_walk
+        The longest walk, in metres, to the first stop, from the last stop, or on foot alone;
+        by default as far as ``max_time`` allows.
+    percentiles
+        Of the travel times over the departures; 50 gives ``time``, others
+        ``time_p<percentile>``.
+    backend
+        ``"raptor"`` or ``"r5py"`` (which needs ``osm_pbf``). r5py keeps a copy of each
+        file it reads under the file's name, and reads that copy again: give a changed
+        extract or GTFS file a new name (feeds already read are named by their contents).
+    chunk_size, n_jobs
+        The origins routed at once, which bounds memory (chosen from the network if
+        ``None``), and how many chunks are routed in parallel threads.
+
+    Returns
+    -------
+    pandas.DataFrame
+        ``origin``, ``destination`` (index labels), ``departure`` with several departures,
+        and the percentile columns, for the pairs reached within ``max_time`` at any of
+        them (NaN at the others).
+    """
+    percentiles = sorted({int(p) for p in percentiles} | ({50} if not percentiles else set()))
+    several = not isinstance(departure, (str, int, float))
+    departures = list(departure) if several else [departure]
+    if not departures:
+        raise ValueError("no departure given")
+    windows = [_window(value, window) for value in departures]
+    if backend not in ("raptor", "r5py"):
+        raise ValueError("backend must be 'raptor' or 'r5py'")
+    if isinstance(feeds, Timetable):
+        if backend == "r5py":
+            raise ValueError("the r5py backend reads the feeds: pass them, not a Timetable")
+        timetable = feeds
+    else:
+        feeds = list(feeds)
+        if date is None:
+            date = common_service_date(feeds)
+        if backend == "r5py":
+            if wheelchair:
+                raise ValueError("the r5py backend does not take wheelchair")
+            frames = [
+                _r5py_matrix(
+                    feeds,
+                    origins,
+                    destinations,
+                    osm_pbf=osm_pbf,
+                    date=date,
+                    start=start,
+                    window=window,
+                    max_time=max_time,
+                    max_rides=max_rides,
+                    walking_speed=walking_speed,
+                    max_walk=max_walk,
+                    percentiles=percentiles,
+                )
+                for start, _ in windows
+            ]
+            return _labelled(frames, departures, several)
+        if nodes_gdf is None or edges_gdf is None:
+            raise ValueError("the raptor backend needs the walking network (nodes_gdf, edges_gdf)")
+        timetable = prepare_timetable(
+            feeds,
+            nodes_gdf,
+            edges_gdf,
+            date=date,
+            start=min(start for start, _ in windows),
+            end=max(end for _, end in windows) + max_time,
+            walking_speed=walking_speed,
+            transfer_distance=transfer_distance,
+            wheelchair=wheelchair,
+            node_id=node_id,
+        )
+    frames = [
+        _query(
+            timetable,
+            origins,
+            destinations,
+            start=start,
+            end=end,
+            step=step,
+            max_time=max_time,
+            max_rides=max_rides,
+            board_slack=board_slack,
+            max_walk=max_walk,
+            percentiles=percentiles,
+            chunk_size=chunk_size,
+            n_jobs=n_jobs,
+        )
+        for start, end in windows
+    ]
+    return _labelled(frames, departures, several)
+
+
+def _labelled(frames, departures, several: bool) -> pd.DataFrame:
+    if not several:
+        return frames[0]
+    labelled = [
+        frame.assign(
+            departure=value if isinstance(value, str) else minutes_to_gtfs_time(float(value))
+        )
+        for frame, value in zip(frames, departures, strict=True)
+    ]
+    matrix = pd.concat(labelled, ignore_index=True)
+    columns = ["origin", "destination", "departure"]
+    return matrix[columns + [c for c in matrix.columns if c not in columns]]
+
+
+def _raptor_paths(access, patterns, transfers, departure, max_rides, deadline, slack):
+    """RAPTOR for one query, as :func:`_raptor`, keeping how each stop was reached.
+
+    Returns, for each round, the arrivals after the rides and after the walks, and the
+    rides (pattern, trip, boarding and alighting columns) and walks (from which stop, how
+    many minutes) that set them.
+    """
+    n_stops = len(access)
+    best = departure + access
+    rides_label, labels, rides, walks = [best.copy()], [best.copy()], [{}], [{}]
+    source, target, weight = transfers
+    order = np.argsort(source, kind="stable")
+    source, target, weight = source[order], target[order], weight[order]
+    first_edge = np.searchsorted(source, np.arange(n_stops), side="left")
+    last_edge = np.searchsorted(source, np.arange(n_stops), side="right")
+    marked = np.isfinite(best)
+    for _ in range(max_rides):
+        new = best.copy()
+        rode: dict[int, tuple] = {}
+        for number, pattern in enumerate(patterns):
+            here = marked[pattern.stops]
+            if not here.any():
+                continue
+            count = len(pattern.departures)
+            trip, board = count, -1
+            for column in range(int(np.argmax(here)), len(pattern.stops)):
+                stop = int(pattern.stops[column])
+                if trip < count:
+                    arrival = pattern.arrivals[trip, column]
+                    if arrival <= deadline and arrival < new[stop]:
+                        new[stop] = arrival
+                        rode[stop] = (number, trip, board, column)
+                if np.isfinite(best[stop]):
+                    found = int(
+                        np.searchsorted(
+                            pattern.departures[:, column], best[stop] + slack, side="left"
+                        )
+                    )
+                    if found < trip:
+                        trip, board = found, column
+        improved = np.flatnonzero(new < best)
+        if not len(improved):
+            break
+        walked = new.copy()
+        walked_from: dict[int, tuple] = {}
+        for stop in improved:
+            for edge in range(first_edge[stop], last_edge[stop]):
+                arrival = new[stop] + weight[edge]
+                to = int(target[edge])
+                if arrival <= deadline and arrival < walked[to]:
+                    walked[to] = arrival
+                    walked_from[to] = (int(stop), float(weight[edge]))
+        rides_label.append(new)
+        labels.append(walked)
+        rides.append(rode)
+        walks.append(walked_from)
+        marked = walked < best
+        best = walked
+    return rides_label, labels, rides, walks
+
+
+def timetable_itinerary(
+    timetable: Timetable,
+    origin,
+    destination,
+    departure: str | float = "08:00:00",
+    *,
+    max_time: float = 60.0,
+    max_rides: int = 4,
+    board_slack: float = 1.0,
+    max_walk: float | None = None,
+) -> pd.DataFrame:
+    """The fastest journey from ``origin`` to ``destination`` leaving at ``departure``, leg by leg.
+
+    The journey :func:`timetable_travel_time_matrix` times, with the fewest rides among the
+    fastest: to see which routes a travel time stands for, or why it differs from another
+    planner's.
+
+    Parameters
+    ----------
+    timetable
+        From :func:`prepare_timetable`.
+    origin, destination
+        A point (a geometry in the network's CRS, or a GeoDataFrame or GeoSeries of one).
+    departure
+        A GTFS time or minutes after midnight.
+    max_time, max_rides, board_slack, max_walk
+        As for :func:`timetable_travel_time_matrix`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per leg: ``mode`` (``walk`` or the route's mode), ``route`` (its short name),
+        ``trip_id``, ``headsign``, ``from`` and ``to`` (stop names; ``origin`` and
+        ``destination`` at the ends), ``departure`` and ``arrival`` (GTFS times),
+        ``minutes`` and ``wait`` (minutes at the stop before a ride). Empty if
+        ``destination`` is not reached within ``max_time``.
+    """
+    tt = timetable
+    start = _minutes(departure)
+    if start < tt.span[0] - 1e-9 or start + max_time > tt.span[1] + 1e-9:
+        raise ValueError("the journey falls outside the timetable's span")
+    origins = _as_points(origin, tt.nodes.crs).iloc[:1]
+    destinations = _as_points(destination, tt.nodes.crs).iloc[:1]
+    walk_limit = max_time * tt.walking_speed / 60.0
+    if max_walk is not None:
+        walk_limit = min(walk_limit, float(max_walk))
+    access, egress, direct = _access(
+        tt, _ends_of(tt, origins), _ends_of(tt, destinations), origins, destinations, walk_limit
+    )
+    n_stops = len(tt.stops)
+    walk = np.full(n_stops, np.inf)
+    np.minimum.at(walk, access["b"].to_numpy(), access["minutes"].to_numpy())
+    leave = np.full(n_stops, np.inf)
+    np.minimum.at(leave, egress["a"].to_numpy(), egress["minutes"].to_numpy())
+    deadline = start + max_time
+    rides_label, labels, rides, walks = _raptor_paths(
+        walk, tt.patterns, tt.transfers, start, max_rides, deadline, board_slack
+    )
+    on_foot = direct["minutes"].min() if len(direct) else np.inf
+    best, best_round, best_stop = start + on_foot, -1, -1
+    for number, label in enumerate(labels):
+        arrival = label + leave
+        stop = int(np.argmin(arrival))
+        if arrival[stop] < best - 1e-9:
+            best, best_round, best_stop = float(arrival[stop]), number, stop
+    columns = ["mode", "route", "trip_id", "headsign", "from", "to", "departure", "arrival"]
+    if best - start > max_time + 1e-9:
+        return pd.DataFrame(columns=[*columns, "minutes", "wait"])
+    if best_round < 0:
+        legs = [("walk", None, None, None, "origin", "destination", start, best)]
+    else:
+        names = tt.stops["stop_name"].to_numpy()
+        legs = [
+            (
+                "walk",
+                None,
+                None,
+                None,
+                names[best_stop],
+                "destination",
+                labels[best_round][best_stop],
+                best,
+            )
+        ]
+        stop, number = best_stop, best_round
+        while True:
+            while number > 0 and stop not in rides[number] and stop not in walks[number]:
+                number -= 1
+            if number == 0:
+                legs.append(
+                    ("walk", None, None, None, "origin", names[stop], start, start + walk[stop])
+                )
+                break
+            if stop in walks[number]:
+                came_from, minutes = walks[number][stop]
+                arrived = rides_label[number][came_from]
+                legs.append(
+                    (
+                        "walk",
+                        None,
+                        None,
+                        None,
+                        names[came_from],
+                        names[stop],
+                        arrived,
+                        arrived + minutes,
+                    )
+                )
+                stop = came_from
+            pattern_number, trip, board, alight = rides[number][stop]
+            pattern = tt.patterns[pattern_number]
+            key = pattern.trips[trip]
+            info = tt.trips.loc[key] if key in tt.trips.index else pd.Series(dtype=object)
+            route_type = info.get("route_type")
+            legs.append(
+                (
+                    route_type_to_mode(route_type) if pd.notna(route_type) else "transit",
+                    info.get("route_short_name")
+                    if pd.notna(info.get("route_short_name"))
+                    else info.get("route_id"),
+                    info.get("trip_id"),
+                    info.get("headsign"),
+                    names[pattern.stops[board]],
+                    names[pattern.stops[alight]],
+                    pattern.departures[trip, board],
+                    pattern.arrivals[trip, alight],
+                )
+            )
+            stop, number = int(pattern.stops[board]), number - 1
+        legs.reverse()
+    out = pd.DataFrame(legs, columns=columns)
+    out["minutes"] = out["arrival"] - out["departure"]
+    previous = out["arrival"].shift(1).fillna(start)
+    out["wait"] = (out["departure"] - previous).where(out["mode"].ne("walk"), 0.0)
+    # a walk leaves as soon as the last leg ends: shown so, its wait is the next ride's
+    for column in ("departure", "arrival"):
+        out[column] = minutes_to_gtfs_time(out[column].round(4))
+    return out
+
+
+def timetable_isochrone_grid(
+    timetable: Timetable,
+    origins,
+    *,
+    side_length: float = 100.0,
+    study_area=None,
+    shape: str = "hex",
+    departure: str | float = "08:00:00",
+    window: float = 60.0,
+    step: float = 5.0,
+    max_time: float = 60.0,
+    max_rides: int = 4,
+    board_slack: float = 1.0,
+    max_walk: float | None = None,
+    percentiles: Sequence[int] = (50,),
+    n_jobs: int = 1,
+) -> gpd.GeoDataFrame:
+    """Travel time on the timetable from the nearest origin to each cell of a grid.
+
+    As :func:`isochrone_grid`, but leaving every ``step`` minutes of the window and timing
+    each journey on the timetable, as :func:`timetable_travel_time_matrix`: the grid of
+    hexagons or squares of ``side_length`` covers the cells crossed by a street (within
+    ``study_area``), and each cell gets the percentiles of the time to its centre from the
+    origin that is fastest at each, NaN beyond ``max_time``.
+    """
+    if shape not in {"hex", "square"}:
+        raise ValueError("shape must be 'hex' or 'square'")
+    make_grid = create_hex_grid if shape == "hex" else create_square_grid
+    streets = timetable.streets
+    extent = gpd.GeoDataFrame(
+        geometry=[shapely.box(*streets.total_bounds).buffer(side_length, join_style="mitre")],
+        crs=streets.crs,
+    )
+    grid = make_grid(extent, side_length=side_length, study_area=study_area)
+    has_street = gpd.sjoin(grid, streets[["geometry"]], how="inner", predicate="intersects")
+    grid = grid.loc[grid.index.isin(has_street.index)].reset_index(drop=True)
+    start, end = _window(departure, window)
+    matrix = _query(
+        timetable,
+        _as_points(origins, timetable.nodes.crs),
+        grid,
+        start=start,
+        end=end,
+        step=step,
+        max_time=max_time,
+        max_rides=max_rides,
+        board_slack=board_slack,
+        max_walk=max_walk,
+        percentiles=sorted({int(p) for p in percentiles} or {50}),
+        chunk_size=None,
+        n_jobs=n_jobs,
+    )
+    columns = [c for c in matrix.columns if c.startswith("time")]
+    fastest = matrix.groupby("destination")[columns].min()
+    return grid.join(fastest)
 
 
 def _with_stop_times(feed: Mapping[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
@@ -633,7 +1222,10 @@ def _r5py_matrix(
         files = []
         for number, feed in enumerate(feeds):
             if isinstance(feed, Mapping):  # read already: written out for R5
-                feed = write_feed(_with_stop_times(feed), Path(folder) / f"feed_{number}.zip")
+                written = write_feed(_with_stop_times(feed), Path(folder) / f"feed_{number}.zip")
+                # r5py keeps a copy of each GTFS file by its name: name it by its contents
+                digest = hashlib.sha256(written.read_bytes()).hexdigest()[:20]
+                feed = written.rename(written.with_name(f"gtfs_{digest}.zip"))
             files.append(str(feed))
         network = r5py.TransportNetwork(str(osm_pbf), files)
         extra = {}

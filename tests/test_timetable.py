@@ -233,3 +233,143 @@ def test_write_feed_reads_back(tmp_path):
     assert back["stop_times"]["arrival_time"].tolist() == ["08:00:00", "08:04:00", "08:09:00"]
     assert back["stops"]["stop_id"].tolist() == ["A", "B", "C"]
     assert back["calendar"]["monday"].tolist() == [1]
+    again = ga.write_feed(feed, tmp_path / "again.zip")
+    assert again.read_bytes() == path.read_bytes()
+
+
+def _timetable(feed, **kwargs):
+    nodes, edges = _network()
+    options = {"date": DATE, "start": "07:00:00", "end": "10:00:00"}
+    options.update(kwargs)
+    return ga.prepare_timetable([feed], nodes, edges, **options)
+
+
+def test_a_prepared_timetable_routes_again():
+    timetable = _timetable(_transfer_feed())
+    assert "Timetable(2026-12-09, 07:00:00-10:00:00" in repr(timetable)
+    again = ga.timetable_travel_time_matrix(
+        timetable, None, None, _places("A"), _places("C"), window=5, board_slack=0
+    ).set_index(["origin", "destination"])
+    assert again.loc[("A", "C"), "time"] == pytest.approx(10)
+    with pytest.raises(ValueError, match="the timetable has those from"):
+        ga.timetable_travel_time_matrix(
+            timetable, None, None, _places("A"), _places("C"), departure="09:30:00"
+        )
+
+
+def test_several_departures_through_the_day():
+    matrix = ga.timetable_travel_time_matrix(
+        _timetable(_transfer_feed()),
+        None,
+        None,
+        _places("A"),
+        _places("C"),
+        departure=["08:00:00", 485],
+        window=1,
+        step=1,
+        board_slack=0,
+    )
+    assert matrix.columns.tolist() == ["origin", "destination", "departure", "time"]
+    times = matrix.set_index("departure")["time"]
+    assert times["08:00:00"] == pytest.approx(10)
+    assert times["08:05:00"] == pytest.approx(15)  # waits for the 08:10
+
+
+def test_the_itinerary_behind_a_travel_time():
+    timetable = _timetable(_transfer_feed())
+    legs = ga.timetable_itinerary(
+        timetable, Point(X0, Y0), Point(X0 + 4000, Y0), "08:00:00", board_slack=0
+    )
+    rides = legs.loc[legs["mode"].ne("walk")]
+    assert rides["route"].tolist() == ["R1", "R2"]
+    assert rides["mode"].tolist() == ["bus", "bus"]
+    assert rides[["from", "to"]].values.tolist() == [["A", "B"], ["B", "C"]]
+    assert rides["departure"].tolist() == ["08:00:00", "08:07:00"]
+    assert rides["wait"].tolist() == pytest.approx([0, 3])
+    assert legs["arrival"].iloc[-1] == "08:10:00"
+    nowhere = ga.timetable_itinerary(
+        timetable, Point(X0, Y0), Point(X0 + 4000, Y0), "08:00:00", max_time=5
+    )
+    assert nowhere.empty
+
+
+def _changing_feed(transfer=None):
+    feed = _feed(
+        {
+            "AB": ("R1", [("A", "08:00:00"), ("B", "08:04:00")]),
+            "B2C": ("R2", [("B2", "08:07:00"), ("C", "08:10:00")]),
+            "B2C2": ("R2", [("B2", "08:17:00"), ("C", "08:20:00")]),
+        }
+    )
+    point = gpd.GeoSeries([Point(X0 + 2050, Y0)], crs=CRS).to_crs(4326).iloc[0]
+    feed["stops"] = pd.concat(
+        [
+            feed["stops"],
+            pd.DataFrame({"stop_id": ["B2"], "stop_lat": [point.y], "stop_lon": [point.x]}),
+        ],
+        ignore_index=True,
+    )
+    if transfer is not None:
+        feed["transfers"] = pd.DataFrame({"from_stop_id": ["B"], "to_stop_id": ["B2"], **transfer})
+    return feed
+
+
+@pytest.mark.parametrize(
+    ("transfer", "minutes"),
+    [
+        (None, 10),  # 50 m on foot, in time for the 08:07
+        ({"transfer_type": [2], "min_transfer_time": [600]}, 20),  # 10 minutes: the 08:17
+        ({"transfer_type": [3], "min_transfer_time": [None]}, 29),  # no change: walk on
+    ],
+)
+def test_transfers_txt(transfer, minutes):
+    matrix = ga.timetable_travel_time_matrix(
+        _timetable(_changing_feed(transfer)),
+        None,
+        None,
+        _places("A"),
+        _places("C"),
+        window=1,
+        step=1,
+        board_slack=0,
+    ).set_index(["origin", "destination"])
+    assert matrix.loc[("A", "C"), "time"] == pytest.approx(minutes)
+
+
+def test_wheelchair_users_skip_the_stops_they_cannot_use():
+    feed = _transfer_feed()
+    feed["stops"]["wheelchair_boarding"] = ["1", "2", "1"]  # no lift at B
+
+    def minutes(**kwargs):
+        matrix = ga.timetable_travel_time_matrix(
+            _timetable(feed, **kwargs),
+            None,
+            None,
+            _places("A"),
+            _places("C"),
+            window=1,
+            step=1,
+            board_slack=0,
+        ).set_index(["origin", "destination"])
+        return matrix.loc[("A", "C"), "time"]
+
+    assert minutes() == pytest.approx(10)
+    assert minutes(wheelchair=True) == pytest.approx(50)  # 4 km on foot
+    feed["stops"]["wheelchair_boarding"] = ["1", "", "1"]  # unknown: usable, unless strict
+    assert minutes(wheelchair=True) == pytest.approx(10)
+    assert minutes(wheelchair="strict") == pytest.approx(50)
+
+
+def test_isochrones_on_the_timetable_and_parallel_chunks():
+    timetable = _timetable(_transfer_feed())
+    grid = ga.timetable_isochrone_grid(
+        timetable, Point(X0, Y0), side_length=500, shape="square", window=5, board_slack=0
+    )
+    assert grid["time"].min() == pytest.approx(6.25)  # 250 m to the street, 250 m along it
+    assert grid.loc[grid.contains(Point(X0 + 3990, Y0 + 1)), "time"].iloc[0] < 20  # by bus
+    places = _places("A", "B", "C")
+    one = ga.timetable_travel_time_matrix(timetable, None, None, places, places, window=5)
+    many = ga.timetable_travel_time_matrix(
+        timetable, None, None, places, places, window=5, chunk_size=1, n_jobs=3
+    )
+    pd.testing.assert_frame_equal(one, many)

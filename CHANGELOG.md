@@ -9,7 +9,16 @@
   nearest street (not the network's islands) and walks to it, then along it to either
   end; two places on one street are joined along it, and places that coincide are 0
   minutes apart. `cumulative_opportunities`, `gravity_accessibility` (a negative exponential with a
-  half-life in minutes) and `nearest_opportunity` turn it into accessibility measures.
+  half-life in minutes) and `nearest_opportunity` (the nearest, or the `n`-th) turn it into
+  accessibility measures.
+- New: `floating_catchment`, the two-step floating catchment area (2SFCA): opportunities per
+  person, each destination's supply shared among the people who reach it, within a threshold
+  or weighted by a half-life; `balanced` (the default) splits each origin's demand among the
+  destinations it reaches, so that people are not counted several times over.
+- Changed: `travel_times` and `isochrone_grid` place origins given as points on their nearest
+  street, as `travel_time_matrix` does, rather than at the nearest node (`walking_speed`).
+  From the Duomo, the mean time over central Milan becomes 20.2 minutes with public
+  transport and 33.7 on foot (19.4 and 34.0 from the nearest node).
 - New: `lorenz_curve`, `gini` and `palma_ratio`, weighted by population if given, and
   `zonal_summary`, which averages grid values over zones by area or population.
 - New: `osm_features` gets destinations from OpenStreetMap (schools, hospitals, shops) as
@@ -22,7 +31,29 @@
   central Liverpool the two agree with a correlation of 0.99 and a median difference of 0.8
   minutes (`validation/liverpool_r5.py`). The trips of the day before count at their times
   past midnight (a night bus at `25:10:00` leaves at 01:10). R5 takes feeds already read
-  too, written for it to a temporary archive.
+  too, written for it to an archive named by its contents (r5py keeps a copy of each file
+  under its name). On central Milan, with ATM and Trenord, RAPTOR and R5 agree with a
+  correlation of 0.99 and a median difference of 0.7 minutes (`validation/milano_r5.py`).
+- New: `prepare_timetable` reads the feeds once for a span of the day and joins the stops to
+  the streets; `timetable_travel_time_matrix` reuses it, as do `timetable_itinerary` (the
+  fastest journey, leg by leg: route, trip, stops, times and waits) and
+  `timetable_isochrone_grid` (travel times from origins on a grid, on the timetable).
+- New: `timetable_travel_time_matrix` takes a list of departures (a profile through the
+  day, with a `departure` column) and routes the origins in parallel (`n_jobs`).
+- New: `transfers.txt` is followed: transfers of type 3 are not allowed, and those of type
+  2 take at least their `min_transfer_time`.
+- New: `wheelchair=True` leaves out the stops (`wheelchair_boarding`, or their station's) and
+  the trips (`wheelchair_accessible`) marked inaccessible; `"strict"` keeps only those marked
+  accessible.
+
+### PTAL
+
+- Changed: `compute_ptal` places points and stops on their nearest street and walks along
+  it (`snap="street"`), as `travel_time_matrix` does; `snap="node"` keeps the nearest node,
+  reached in a straight line. Over London, against TfL's grid, the correlation rises from
+  0.88 to 0.89 and the same band from 54% to 56% of the points; the mean AI from 6.65 to
+  7.01 (TfL's: 8.60). All of London takes about four minutes rather than one.
+- Fixed: with pandas 3, `compute_ptal` failed when no stop was within a walk of any point.
 
 ### Population
 
@@ -35,6 +66,11 @@
   (`pip install gtfs-access[raster]`).
 - New: `areal_interpolation` moves counts from census areas to the cells of a grid, in
   proportion to their overlap.
+- New: where people work: `istat_workplaces` (Italy's census of industry and services,
+  2011, by census section: workers in firms, public bodies and non-profits) and
+  `ons_workplace_population` (England and Wales, Census 2021, by workplace Output Area),
+  with `istat_workplaces_2011`, `istat_sections_2011_r<NN>` and `ons_census_2021_wp001` in
+  `SOURCES`.
 
 ### Feeds
 
@@ -45,7 +81,8 @@
   timed stops of the trip, by `shape_dist_traveled` when given
   (`interpolate_stop_times`). Those stops lost their services before.
 - New: `validate_feed` lists what in a feed the analyses would miss or get wrong.
-- New: `write_feed` writes a feed back as a GTFS archive.
+- New: `write_feed` writes a feed back as a GTFS archive; the same feed always gives the
+  same bytes.
 - New: `service_profile` (trips through the day, by mode or route, starting or in
   service) and `service_span` (first and last trip of each route).
 - New: `minutes_to_gtfs_time`.
@@ -103,7 +140,9 @@
   partial file behind.
 - `gtfs_time_to_minutes` parses each distinct time once: reading a feed with a time window
   takes half as long (20 seconds instead of 42 for ATM and Trenord).
-- Tests run on Linux, Windows and macOS on GitHub Actions.
+- Tests run on Linux, Windows and macOS on GitHub Actions; a job compares RAPTOR with R5 on
+  a small feed and street, and the notebooks are checked for functions that no longer exist
+  (and run once a month, `notebooks.yml`).
 
 ## 0.6.0
 

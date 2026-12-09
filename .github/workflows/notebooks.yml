@@ -1,0 +1,49 @@
+name: notebooks
+
+# The notebooks download their data and take minutes each, so they run once a month and on
+# demand rather than on every push. London's needs the National Rail timetable, through a
+# TRANSITLAND_API_KEY secret; without it, it is left out.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 5 3 * *"
+
+jobs:
+  notebooks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: data
+          key: notebook-data-${{ github.run_id }}
+          restore-keys: notebook-data-
+      - run: python -m pip install -e ".[osm,igraph,raster,examples,validation]"
+      - name: Run the notebooks
+        env:
+          TRANSITLAND_API_KEY: ${{ secrets.TRANSITLAND_API_KEY }}
+        run: |
+          python - <<'EOF'
+          import os
+          from pathlib import Path
+
+          import nbformat
+          from nbclient import NotebookClient
+
+          folder = Path("docs/notebooks")
+          names = ["supply", "ptal", "multiplex"]
+          if os.environ.get("TRANSITLAND_API_KEY"):
+              names.append("london_validation")
+          for name in names:
+              path = folder / f"{name}.ipynb"
+              notebook = nbformat.read(path, as_version=4)
+              NotebookClient(
+                  notebook, timeout=3600, resources={"metadata": {"path": str(folder)}}
+              ).execute()
+              print(name, "ran", flush=True)
+          EOF

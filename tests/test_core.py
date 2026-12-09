@@ -232,6 +232,18 @@ def test_ptal_counts_each_route_once_at_its_nearest_stop_and_busiest_direction()
     assert out["ai"].iloc[0] == pytest.approx(30 / (3 + 0.5 * 60 / 12 + 2))  # EDF 4
 
 
+def test_ptal_walks_from_the_nearest_street_not_the_nearest_node():
+    nodes, edges = _street(1000)  # one street, with nodes only at its ends
+    point = gpd.GeoDataFrame(geometry=[Point(480, 30)], crs=CRS)
+    stops = _stops([("A", 720, "R1", 3, 6)])
+    out = compute_ptal(nodes, edges, point, stops, diagnostics=True)
+    # 30 m to the street, 240 m along it: 270 m, 3.375 minutes; SWT 5, AWT 7
+    assert out["walk_bus"].iloc[0] == pytest.approx(270 / 80)
+    assert out["ai"].iloc[0] == pytest.approx(30 / (270 / 80 + 7))
+    # by the nearest nodes, the walk is 481 + 1000 + 280 m, beyond the 640 m of a bus
+    assert compute_ptal(nodes, edges, point, stops, snap="node")["ai"].iloc[0] == 0
+
+
 def test_ptal_sums_modes_and_halves_secondary_routes():
     nodes, edges = _street(240, 480)
     stops = _stops(

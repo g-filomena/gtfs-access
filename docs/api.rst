@@ -188,19 +188,36 @@ Jobs, schools or shops reachable from each place, on a multiplex network or on f
 ``timetable_travel_time_matrix`` follows the day's timetable with RAPTOR, or with R5 through
 r5py (``pip install gtfs-access[r5]``), at every departure of a window.
 
-Population
-----------
+On the timetable
+----------------
+
+``prepare_timetable`` reads the feeds and places the stops on the walking network once; the
+matrices, itineraries and isochrones then route on it at any time of its span.
+
+.. autosummary::
+   :toctree: api/
+
+   prepare_timetable
+   Timetable
+   timetable_itinerary
+   timetable_isochrone_grid
+
+Population and workplaces
+-------------------------
 
 Where people live, by census area or on a grid: ISTAT census sections (Italy), ONS Output
 Areas (England and Wales), the Eurostat 1 km census grid (EU and EFTA) and the GHSL 100 m
-grid (the world). ``areal_interpolation`` moves the counts to an analysis grid. The grids
-need ``rasterio`` (``pip install gtfs-access[raster]``).
+grid (the world); and where they work: workers by Output Area (Census 2021) and by census
+section (ISTAT, 2011). ``areal_interpolation`` moves the counts to an analysis grid. The
+grids need ``rasterio`` (``pip install gtfs-access[raster]``).
 
 .. autosummary::
    :toctree: api/
 
    istat_sections
    ons_output_areas
+   istat_workplaces
+   ons_workplace_population
    eurostat_population
    ghsl_population
    ghsl_tiles

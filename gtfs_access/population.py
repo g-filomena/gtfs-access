@@ -198,6 +198,59 @@ def istat_sections(area, region: int | str, crs=None, *, folder=None) -> gpd.Geo
     return _finish(sections, area, crs, SOURCES[key].attribution)
 
 
+def istat_workplaces(area, region: int | str, crs=None, *, folder=None) -> gpd.GeoDataFrame:
+    """Where people work in an Italian region: workers by census section (ISTAT, 2011).
+
+    The 2011 census of industry and services counted the workers (addetti) of every local
+    unit of firms, public institutions and non-profits by census section; the later
+    censuses give them by municipality only. Returns the 2011 sections that intersect
+    ``area`` with ``SEZ2011``, ``PRO_COM``, ``workers`` (all), ``firm_workers``,
+    ``public_workers`` and ``nonprofit_workers`` and ``units`` (local units), in ``crs``
+    (WGS 84 / UTM 32N by default). The files are about 25 MB for all of Italy, and 45 MB
+    for the boundaries of a region such as Lombardy. Milan had 882,774 workers.
+    """
+    code = ISTAT_REGIONS[region] if isinstance(region, str) else int(region)
+    key = f"istat_sections_2011_r{code:02d}"
+    path = fetch(key, folder)
+    area = _area(area)
+    bounds = tuple(area.to_crs(32632).total_bounds)
+    sections = gpd.read_file(
+        f"/vsizip/{path.as_posix()}/R{code:02d}_11_WGS84/R{code:02d}_11_WGS84.shp",
+        bbox=bounds,
+        columns=["SEZ2011", "PRO_COM"],
+    )
+    sections["SEZ2011"] = pd.to_numeric(sections["SEZ2011"], errors="coerce").astype("Int64")
+    sections["PRO_COM"] = pd.to_numeric(sections["PRO_COM"], errors="coerce").astype("Int64")
+    table = fetch("istat_workplaces_2011", folder)
+    with zipfile.ZipFile(table) as archive:
+        names = [
+            name
+            for name in archive.namelist()
+            if name.replace("\\", "/").endswith(f"/{code:02d}_AttEcon_SCE_2011.txt")
+        ]
+        if not names:
+            raise ValueError(f"no 2011 workers by census section for region {code:02d}")
+        with archive.open(names[0]) as fh:
+            units = pd.read_csv(fh, sep=";", encoding="latin-1")
+    units["SEZ2011"] = units["PRO_COM" if "PRO_COM" in units else "PROCOM"].astype("int64") * (
+        10**7
+    ) + units["NSEZ"].astype("int64")
+    counts = units.pivot_table(
+        index="SEZ2011", columns="TIPO_SOGGETTO", values="ADDETTI", aggfunc="sum", fill_value=0
+    ).rename(columns={"IM": "firm_workers", "IP": "public_workers", "NP": "nonprofit_workers"})
+    for column in ("firm_workers", "public_workers", "nonprofit_workers"):
+        if column not in counts:
+            counts[column] = 0
+    counts = counts[["firm_workers", "public_workers", "nonprofit_workers"]]
+    counts.insert(0, "workers", counts.sum(axis=1))
+    counts["units"] = units.groupby("SEZ2011")["NUM_UNITA"].sum()
+    sections = sections.merge(counts, left_on="SEZ2011", right_index=True, how="left")
+    columns = ["workers", "firm_workers", "public_workers", "nonprofit_workers", "units"]
+    sections[columns] = sections[columns].fillna(0).astype(int)
+    attribution = f"{SOURCES[key].attribution} {SOURCES['istat_workplaces_2011'].attribution}"
+    return _finish(sections, area, crs, attribution)
+
+
 def _output_area_boundaries(area: gpd.GeoSeries, folder) -> gpd.GeoDataFrame:
     """Output Area boundaries over the bounding box of ``area``, from the ONS's service."""
     left, bottom, right, top = area.to_crs(4326).total_bounds
@@ -272,6 +325,29 @@ def ons_output_areas(area, crs=None, *, folder=None) -> gpd.GeoDataFrame:
     areas = boundaries.merge(counts, on="OA21CD", how="left")
     attribution = (
         f"{ONS_OUTPUT_AREAS_SOURCE.attribution} {SOURCES['ons_census_2021_ts001'].attribution}"
+    )
+    return _finish(areas, area, crs, attribution)
+
+
+def ons_workplace_population(area, crs=None, *, folder=None) -> gpd.GeoDataFrame:
+    """Where people work in England and Wales: the workers of each Output Area (Census 2021).
+
+    The usual residents aged 16 and over whose workplace lies in each Output Area (table
+    WP001, through Nomis), on the boundaries of :func:`ons_output_areas`. Returns
+    ``OA21CD``, ``LSOA21CD``, ``LSOA21NM`` and ``workers``, in ``crs`` (WGS 84 by default).
+    The census was taken in March 2021, when many worked from home: they count where they
+    live.
+    """
+    area = _area(area)
+    boundaries = _output_area_boundaries(area, folder)
+    table = fetch("ons_census_2021_wp001", folder)
+    with zipfile.ZipFile(table) as archive, archive.open("WP001_oa.csv") as fh:
+        counts = pd.read_csv(fh)
+    counts = counts.rename(columns={"Output Areas Code": "OA21CD", "Count": "workers"})
+    areas = boundaries.merge(counts[["OA21CD", "workers"]], on="OA21CD", how="left")
+    areas["workers"] = areas["workers"].fillna(0).astype(int)
+    attribution = (
+        f"{ONS_OUTPUT_AREAS_SOURCE.attribution} {SOURCES['ons_census_2021_wp001'].attribution}"
     )
     return _finish(areas, area, crs, attribution)
 
