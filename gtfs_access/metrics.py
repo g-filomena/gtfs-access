@@ -10,15 +10,9 @@ import networkx as nx
 import numpy as np
 import pandas as pd
 
+from .network import _present
 
-def _safe_float(value, default: float = 1.0) -> float:
-    try:
-        value = float(value)
-    except (TypeError, ValueError):
-        return default
-    if np.isnan(value) or np.isinf(value):
-        return default
-    return value
+_NETWORKX_VERSION = tuple(int(part) for part in nx.__version__.split(".")[:2])
 
 
 def multiplex_to_graph(
@@ -27,55 +21,69 @@ def multiplex_to_graph(
     *,
     node_id: str = "m_nodeID",
     weight: str = "time_wt",
-    directed: bool = False,
+    directed: bool | None = None,
+    oneway: str = "oneway",
 ) -> nx.Graph:
     """Build a simple NetworkX graph from multiplex node/edge GeoDataFrames.
 
-    Parallel edges are collapsed by retaining the edge with the lowest ``weight``. This keeps
-    centrality and resilience metrics interpretable and compatible with NetworkX shortest-path
-    algorithms while preserving the key layer/route attributes of the best edge.
+    With ``directed=None`` the graph is directed when some edges are one-way (``oneway``
+    true, as the rides of :func:`build_multiplex`): those run from ``u`` to ``v`` only, the
+    others both ways. Parallel edges are collapsed, keeping the one with the lowest
+    ``weight`` and its attributes. Edges without a valid ``weight`` are left out.
     """
     if node_id not in nodes_gdf.columns:
         raise KeyError(f"{node_id!r} not found in nodes_gdf")
     if not {"u", "v"}.issubset(edges_gdf.columns):
         raise KeyError("edges_gdf must contain 'u' and 'v' endpoint columns")
 
+    one_way = (
+        edges_gdf[oneway].fillna(False).astype(bool)
+        if oneway in edges_gdf.columns
+        else pd.Series(False, index=edges_gdf.index)
+    )
+    if directed is None:
+        directed = bool(one_way.any())
     graph: nx.Graph = nx.DiGraph() if directed else nx.Graph()
 
-    for _, row in nodes_gdf.iterrows():
-        attrs = {
-            col: row[col]
-            for col in nodes_gdf.columns
-            if col != node_id
-            and col != "geometry"
-            and not isinstance(row[col], list)
-            and pd.notna(row[col])
-        }
-        if "geometry" in nodes_gdf.columns:
-            geom = row.geometry
-            attrs["x"] = getattr(geom, "x", np.nan)
-            attrs["y"] = getattr(geom, "y", np.nan)
-        graph.add_node(row[node_id], **attrs)
-
-    for _, row in edges_gdf.iterrows():
-        u = row["u"]
-        v = row["v"]
-        edge_weight = _safe_float(
-            row.get(weight, row.geometry.length if "geometry" in edges_gdf.columns else 1.0)
+    node_columns = [c for c in nodes_gdf.columns if c not in {node_id, "geometry"}]
+    records = pd.DataFrame(nodes_gdf[node_columns])
+    if "geometry" in nodes_gdf.columns:
+        records["x"] = [getattr(geom, "x", np.nan) for geom in nodes_gdf.geometry]
+        records["y"] = [getattr(geom, "y", np.nan) for geom in nodes_gdf.geometry]
+    graph.add_nodes_from(
+        (
+            node,
+            {k: v for k, v in attrs.items() if not isinstance(v, list) and _present(v)},
         )
-        attrs = {
-            col: row[col]
-            for col in edges_gdf.columns
-            if col not in {"u", "v", "geometry"}
-            and (isinstance(row[col], list) or pd.notna(row[col]))
-        }
-        attrs[weight] = edge_weight
-        if graph.has_edge(u, v):
-            existing_weight = _safe_float(graph[u][v].get(weight, np.inf), default=np.inf)
-            if edge_weight < existing_weight:
-                graph[u][v].update(attrs)
-        else:
-            graph.add_edge(u, v, **attrs)
+        for node, attrs in zip(nodes_gdf[node_id], records.to_dict("records"), strict=True)
+    )
+
+    edges = pd.DataFrame(edges_gdf.drop(columns="geometry", errors="ignore"))
+    if weight in edges:
+        edges[weight] = pd.to_numeric(edges[weight], errors="coerce")
+    elif "geometry" in edges_gdf.columns:
+        edges[weight] = edges_gdf.geometry.length.to_numpy()
+    else:
+        edges[weight] = 1.0
+    keep = np.isfinite(edges[weight].to_numpy(dtype=float))
+    edges, one_way = edges.loc[keep], one_way.loc[keep]
+    if directed:
+        back = edges.loc[~one_way.to_numpy()].rename(columns={"u": "v", "v": "u"})
+        edges = pd.concat([edges, back], ignore_index=True)
+        key = [edges["u"], edges["v"]]
+    else:
+        pair = np.sort(edges[["u", "v"]].to_numpy(), axis=1)
+        key = [pair[:, 0], pair[:, 1]]
+    edges = edges.assign(_a=key[0], _b=key[1]).sort_values(weight, kind="stable")
+    edges = edges.drop_duplicates(["_a", "_b"]).drop(columns=["_a", "_b"])
+    graph.add_edges_from(
+        (
+            record.pop("u"),
+            record.pop("v"),
+            {k: v for k, v in record.items() if isinstance(v, list) or _present(v)},
+        )
+        for record in edges.to_dict("records")
+    )
     return graph
 
 
@@ -109,8 +117,9 @@ def _igraph_centrality(
     nodes = list(graph.nodes)
     index = {node: i for i, node in enumerate(nodes)}
     edges = list(graph.edges(data=weight))
+    directed = graph.is_directed()
     ig_graph = ig.Graph(
-        n=len(nodes), edges=[(index[u], index[v]) for u, v, _ in edges], directed=False
+        n=len(nodes), edges=[(index[u], index[v]) for u, v, _ in edges], directed=directed
     )
     weights = np.array([float(w) for _, _, w in edges])
     # igraph's betweenness refuses zero weights, and counts paths with a tolerance of 1e-10 of
@@ -122,14 +131,19 @@ def _igraph_centrality(
 
     if betweenness:
         sources = None if sampled is None else [index[node] for node in sampled]
-        # Undirected igraph counts each pair once; NetworkX counts (s, t) and (t, s).
-        counts = 2 * np.asarray(
-            ig_graph.betweenness(directed=False, weights=weights, sources=sources), dtype=float
+        counts = np.asarray(
+            ig_graph.betweenness(directed=directed, weights=weights, sources=sources), dtype=float
         )
+        if not directed:  # undirected igraph counts each pair once; NetworkX counts both ways
+            counts = 2 * counts
         if n <= 2:
             values = np.zeros(n)
         elif sampled is None:
             values = counts / ((n - 1) * (n - 2))
+        elif _NETWORKX_VERSION < (3, 5):
+            # NetworkX before 3.5 scales every node by n / k (Python 3.10 has 3.4 at most)
+            k = len(sampled)
+            values = counts * n / (k * (n - 1) * (n - 2))
         else:
             # A sampled source cannot lie on its own paths: NetworkX rescales it on k - 1 sources.
             k = len(sampled)
@@ -139,16 +153,30 @@ def _igraph_centrality(
         out["betweenness"] = dict(zip(nodes, values, strict=True))
 
     if closeness:
+        # NetworkX measures the closeness of a directed graph on the distances *to* a node.
         values = np.nan_to_num(
-            np.asarray(ig_graph.closeness(weights=weights, normalized=True), dtype=float)
+            np.asarray(ig_graph.closeness(weights=weights, normalized=True, mode="in"), dtype=float)
         )
-        # Wasserman and Faust's correction for disconnected graphs, as in NetworkX.
-        membership = ig_graph.connected_components().membership
-        reachable = np.bincount(membership)[membership]
+        # Wasserman and Faust's correction for disconnected graphs, as in NetworkX: the share
+        # of the nodes from which a node can be reached.
+        if directed:
+            reachable = _reaching_counts(graph, nodes)
+        else:
+            membership = ig_graph.connected_components().membership
+            reachable = np.bincount(membership)[membership]
         if n > 1:
             values = values * (reachable - 1) / (n - 1)
         out["closeness"] = dict(zip(nodes, values, strict=True))
     return out
+
+
+def _reaching_counts(graph: nx.DiGraph, nodes: list) -> np.ndarray:
+    """For each node, how many nodes can reach it (itself included)."""
+    condensed = nx.condensation(graph)
+    sizes = {c: len(members) for c, members in condensed.nodes(data="members")}
+    counts = {c: sizes[c] + sum(sizes[a] for a in nx.ancestors(condensed, c)) for c in condensed}
+    mapping = condensed.graph["mapping"]
+    return np.array([counts[mapping[node]] for node in nodes], dtype=float)
 
 
 def multiplex_centrality(
@@ -174,13 +202,19 @@ def multiplex_centrality(
     igraph when it is installed. Both give the same values, the same sample included, as
     long as every edge costs more than zero: with zero-cost edges, neither counts the
     shortest paths exactly.
+
+    A multiplex with one-way rides gives a directed graph (see :func:`multiplex_to_graph`):
+    betweenness then counts the paths in their direction, and closeness, as in NetworkX,
+    measures the times *to* each node.
     """
     backend = _resolve_backend(backend)
     graph = multiplex_to_graph(nodes_gdf, edges_gdf, node_id=node_id, weight=weight)
     out = nodes_gdf.copy()
 
-    out["degree"] = out[node_id].map(dict(graph.degree())).fillna(0).astype(float)
-    out["degree_centrality"] = out[node_id].map(nx.degree_centrality(graph)).fillna(0.0)
+    # degree counts neighbours, whichever way the edges run
+    neighbours = graph.to_undirected(as_view=True) if graph.is_directed() else graph
+    out["degree"] = out[node_id].map(dict(neighbours.degree())).fillna(0).astype(float)
+    out["degree_centrality"] = out[node_id].map(nx.degree_centrality(neighbours)).fillna(0.0)
 
     sampled = None
     if betweenness and approximate_k is not None and int(approximate_k) < graph.number_of_nodes():
@@ -269,8 +303,13 @@ def connectivity_summary(
     weight: str = "time_wt",
     sample_size: int | None = 200,
     random_state: int = 42,
+    sample_from: Iterable | None = None,
 ) -> dict[str, float]:
-    """Return compact connectivity and weighted reachability diagnostics."""
+    """Return compact connectivity and weighted reachability diagnostics.
+
+    The shortest-path costs are measured between ``sample_size`` nodes drawn from
+    ``sample_from`` (all nodes if ``None``), each ordered pair once.
+    """
     n_nodes = graph.number_of_nodes()
     n_edges = graph.number_of_edges()
     if n_nodes == 0:
@@ -288,7 +327,12 @@ def connectivity_summary(
     components = list(nx.connected_components(undirected))
     largest = max((len(component) for component in components), default=0)
 
-    sampled = _sample_node_ids(list(graph.nodes), sample_size, random_state)
+    candidates = (
+        list(graph.nodes)
+        if sample_from is None
+        else [node for node in sample_from if node in graph]
+    )
+    sampled = _sample_node_ids(candidates, sample_size, random_state)
     costs = _sampled_path_costs(graph, sampled, weight=weight)
     total_pairs = costs.size
     costs = costs[np.isfinite(costs)]
@@ -315,14 +359,26 @@ def resilience_by_edge_group(
     sample_size: int | None = 200,
     random_state: int = 42,
     ignore_groups: Iterable | None = None,
+    sample_layer: str | None = "ped",
 ) -> pd.DataFrame:
     """Measure network sensitivity to removing each edge group.
 
     Typical groupings are ``layer`` for mode/layer resilience or ``route_id`` for route-level
     vulnerability. The output compares each removal scenario with the full-network baseline.
+    Path costs are measured between nodes of ``sample_layer`` (the walking network by
+    default: places, not stops); ``None`` samples every node.
     """
     if group_column not in edges_gdf.columns:
         raise KeyError(f"{group_column!r} not found in edges_gdf")
+    sample_from = None
+    if sample_layer is not None and "layer" in nodes_gdf.columns:
+        sample_from = nodes_gdf.loc[nodes_gdf["layer"].eq(sample_layer), node_id].tolist()
+        if not sample_from:
+            layers = sorted(map(str, nodes_gdf["layer"].dropna().unique()))
+            raise ValueError(
+                f"no nodes in layer {sample_layer!r} to sample (layers: {layers}); "
+                "give sample_layer, or None for every node"
+            )
 
     ignore = set(ignore_groups or [])
     baseline_graph = multiplex_to_graph(nodes_gdf, edges_gdf, node_id=node_id, weight=weight)
@@ -331,6 +387,7 @@ def resilience_by_edge_group(
         weight=weight,
         sample_size=sample_size,
         random_state=random_state,
+        sample_from=sample_from,
     )
 
     rows = []
@@ -344,6 +401,7 @@ def resilience_by_edge_group(
             weight=weight,
             sample_size=sample_size,
             random_state=random_state,
+            sample_from=sample_from,
         )
         row = {
             "removed_group": value,
@@ -382,8 +440,9 @@ def mode_resilience(
     sample_size: int | None = 200,
     random_state: int = 42,
     ignore_layers: Iterable | None = ("ped", "inter_layer"),
+    sample_layer: str | None = "ped",
 ) -> pd.DataFrame:
-    """Convenience wrapper for layer/mode removal resilience."""
+    """Convenience wrapper for layer/mode removal resilience (see :func:`resilience_by_edge_group`)."""
     return resilience_by_edge_group(
         nodes_gdf,
         edges_gdf,
@@ -393,6 +452,7 @@ def mode_resilience(
         sample_size=sample_size,
         random_state=random_state,
         ignore_groups=ignore_layers,
+        sample_layer=sample_layer,
     )
 
 

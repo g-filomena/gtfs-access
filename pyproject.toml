@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gtfs-access"
-version = "0.6.0"
+version = "0.7.0"
 description = "Public transport accessibility from GTFS: TfL PTAL, service supply and multiplex networks, as GeoDataFrames."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -37,6 +37,7 @@ osm = ["osmnx>=2.0"]
 validation = ["openpyxl", "osmnx>=2.0"]
 examples = ["jupyter>=1.0", "nbformat>=5.9"]
 igraph = ["igraph>=0.10"]
+r5 = ["r5py>=1.0"]
 docs = [
   "myst-parser>=4",
   "nbsphinx>=0.9",
@@ -45,6 +46,9 @@ docs = [
   "sphinx-autodoc-typehints>=2",
   "ipykernel>=6",
 ]
+
+[project.scripts]
+gtfs-access = "gtfs_access.cli:main"
 
 [project.urls]
 Documentation = "https://gtfs-access.readthedocs.io"
@@ -60,3 +64,6 @@ target-version = "py310"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["gtfs_access", "census"]

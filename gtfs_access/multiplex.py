@@ -75,6 +75,7 @@ def _route_layer(segments: gpd.GeoDataFrame) -> tuple[gpd.GeoDataFrame, gpd.GeoD
     edges["v"] = node_of.reindex(
         pd.MultiIndex.from_arrays([edges["route_index"], edges["seq"] + 1])
     ).to_numpy()
+    edges["oneway"] = True  # a ride goes from a stop to the next one
     return nodes, edges
 
 
@@ -157,7 +158,7 @@ def _inter_layer_links(
     Distances are planar (the layers' z is ignored). Nodes with no pedestrian node within the
     threshold stay unlinked: they cannot be reached on foot, and are reported with a warning.
     """
-    columns = ["u", "v", "geometry", "length", "time", "layer", "target_layer", "freq"]
+    columns = ["u", "v", "geometry", "length", "time", "layer", "target_layer", "freq", "oneway"]
     if layer_nodes.empty or ped_nodes.empty:
         return gpd.GeoDataFrame(columns=columns, geometry="geometry", crs=ped_nodes.crs)
 
@@ -201,6 +202,7 @@ def _inter_layer_links(
             "layer": "inter_layer",
             "target_layer": layer_label,
             "freq": np.nan,
+            "oneway": False,
         },
         geometry="geometry",
         crs=ped_nodes.crs,
@@ -211,14 +213,32 @@ def add_waiting_times(multiplex_nodes, multiplex_edges):
     """Add the expected wait (``waitTime``) and the time with it (``time_wt``) to the edges.
 
     The expected wait at a stop is half the headway of its route, ``0.5 * 60 / freq``
-    minutes, with ``freq`` in services per hour as in :func:`load_feeds`. The network is
-    undirected, so each link between a stop and the walking network carries half of it:
-    a ride, from boarding to alighting, adds one wait, and so does each change of route.
+    minutes, with ``freq`` in services per hour as in :func:`load_feeds`. The links between
+    a stop and the walking network run both ways, so each carries half of it: a ride, from
+    boarding to alighting, adds one wait, and so does each change of route.
+
+    Ride segments without a ``time`` (routes with no duration) take the median speed of
+    their layer; with none in the layer, they are left out of the shortest paths (NaN).
     """
     edges = multiplex_edges.copy()
-    edges["time"] = pd.to_numeric(edges.get("time", edges.geometry.length), errors="coerce").fillna(
-        edges.geometry.length
+    length = edges["length"] if "length" in edges else edges.geometry.length
+    time = (
+        pd.to_numeric(edges["time"], errors="coerce")
+        if "time" in edges
+        else pd.Series(np.nan, index=edges.index)
     )
+    missing = time.isna()
+    if missing.any():
+        layer = edges["layer"] if "layer" in edges else pd.Series("", index=edges.index)
+        speed = (length / time).where(time.gt(0)).groupby(layer).median()
+        time = time.fillna(length / layer.map(speed))
+        if time.isna().any():
+            warnings.warn(
+                f"{int(time.isna().sum())} edges have no time and no speed to estimate it from; "
+                "shortest paths leave them out",
+                stacklevel=2,
+            )
+    edges["time"] = time
     edges["waitTime"] = 0.0
     if "freq" in multiplex_nodes.columns:
         freq = pd.to_numeric(
@@ -239,7 +259,7 @@ def build_multiplex(
     layer_labels: Sequence[str] | None = None,
     transfer_distances: Mapping[str, float] | Sequence[float] | None = None,
     study_area=None,
-    walking_speed: float = 4000,
+    walking_speed: float = 4800,
     max_link_distance: float | None = 50.0,
     stops_gdf: gpd.GeoDataFrame | None = None,
 ) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
@@ -249,7 +269,11 @@ def build_multiplex(
     are split at their stops (see :func:`split_routes_at_stops`); without ``stops_gdf``, at
     the vertices of their lines, which are the stops only for routes drawn from stop to stop
     (``use_shapes=False``). Each route has its own stop nodes, so changing route means
-    walking to the stop and waiting again.
+    walking to the stop and waiting again. Rides run one way, from a stop to the next
+    (``oneway`` is true): a route is taken in its own direction only. Walking edges and the
+    links between stops and streets run both ways.
+
+    ``walking_speed`` is in metres per hour: 4.8 km/h by default, as in PTAL.
 
     Layer ``i`` lies at ``z_values[i]`` (``0, 1, 2, ...`` by default) and is called
     ``layer_labels[i]`` (the walking layer ``"ped"``, the others by mode). The CRS must be
@@ -280,6 +304,7 @@ def build_multiplex(
         ped_edges["time"] = ped_edges["length"] * 60.0 / walking_speed
     ped_nodes = ped_nodes.copy()
     ped_edges = ped_edges.copy()
+    ped_edges["oneway"] = False  # one-way streets do not bind pedestrians
 
     route_layers = _prepare_route_layers(
         routes_gdf, ped_nodes.crs, study_area=study_area, stops_gdf=stops_gdf

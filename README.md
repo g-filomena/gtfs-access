@@ -12,6 +12,10 @@ Public transport accessibility from GTFS feeds, with GeoDataFrames in and out:
   lines;
 - **multiplex networks**: the walking network plus one layer per mode, with travel times,
   isochrones, centrality and resilience measures;
+- **accessibility to opportunities**: jobs, schools or shops within reach of each place,
+  on the multiplex network or on the day's timetable (RAPTOR, or R5), cumulative, weighted
+  by time, the nearest, or shared among those who reach them (two-step floating catchment),
+  and how evenly they are shared among the people who live there (Lorenz, Gini, Palma);
 - **open data**: timetables, boundaries and walking networks downloaded with their licences,
   and maps of the results as smoothed surfaces.
 
@@ -21,13 +25,15 @@ Public transport accessibility from GTFS feeds, with GeoDataFrames in and out:
 pip install gtfs-access
 ```
 
-It needs Python 3.10+, with pandas, GeoPandas, Shapely, NetworkX, SciPy and Matplotlib. Two
-extras:
+It needs Python 3.10+, with pandas, GeoPandas, Shapely, NetworkX, SciPy and Matplotlib.
+Extras:
 
 - `pip install gtfs-access[osm]` adds OSMnx, for walking networks, boundaries and stations
   from OpenStreetMap;
 - `pip install gtfs-access[igraph]` adds igraph, which `multiplex_centrality` uses to compute
-  betweenness and closeness much faster.
+  betweenness and closeness much faster;
+- `pip install gtfs-access[r5]` adds r5py, to route on the timetable with R5 (it needs Java
+  21) as well as with gtfs-access's own RAPTOR.
 
 ## Data
 
@@ -40,6 +46,7 @@ time. `sources_table()` lists them all:
 | `bods_<region>` | Bus timetables of England by region (London: also the Underground, the DLR and Tramlink) | OGL v3 |
 | `uk_rail` | National Rail, the Overground and the Elizabeth line | NRE Open Data Licence |
 | `milano_atm`, `lombardia_trenord` | Milan's metro, trams and buses; Lombardy's trains | CC BY |
+| `grenoble_m_reso`, `sncf_france` | Grenoble's trams and buses; France's trains (TGV, Intercités, TER) | ODbL |
 | `naptan` | Stops and stations of Great Britain | OGL v3 |
 | `ons_combined_authorities` | Boundaries of England's combined authorities | OGL v3 |
 | `tfl_ptal_2015` | TfL's PTAL, every 100 m over London | OGL v2 |
@@ -50,6 +57,11 @@ time. `sources_table()` lists them all:
 
 Feeds cover a few weeks or months at a time, so a fixed date falls outside them sooner or
 later. `common_service_date` picks a weekday on which all of them run their full service.
+
+`validate_feed` lists what in a feed the analyses would miss or get wrong: stops without
+coordinates, trips of services that never run, times going back, shapes far from the stops.
+Reading a feed fills the times left blank at stops that are not timepoints, and turns the
+trips of `frequencies.txt` (run every few minutes) into one trip per departure.
 
 ## PTAL
 
@@ -93,12 +105,14 @@ The result keeps the input columns and adds:
 To change the walking speed, the walk limits, the reliability factors or the mode of each
 GTFS route type, pass `PTALParams(...)`.
 
-Walk distances come from SciPy's Dijkstra, bounded by the longest walk. All of Greater
-London (160,000 points, 540,000 street nodes) takes under two minutes on a laptop.
+Walk distances come from SciPy's Dijkstra, bounded by the longest walk. Points and stops
+are placed on their nearest street and walk along it (`snap="street"`; `snap="node"` takes
+the nearest node, as before 0.7). All of Greater London (160,000 points, 540,000 street
+nodes) takes under a minute.
 
 `validation/` compares the results with TfL's published PTAL grid, from the BODS and National
-Rail timetables. Over London, the access index has a correlation of 0.88 with TfL's. 54% of
-the points get the same band, and 87% are within one band. See
+Rail timetables. Over London, the access index has a correlation of 0.89 with TfL's. 56% of
+the points get the same band, and 88% are within one band. See
 [`validation/README.md`](validation/README.md).
 
 ## Maps
@@ -117,6 +131,9 @@ supply.stops        # GeoDataFrame: stops served, their main mode and departures
 supply.route_stops  # GeoDataFrame: one node per route, direction and stop, with its headway
 supply.rides        # GeoDataFrame: ride edges between consecutive stops, median minutes
 ```
+
+`service_profile` counts the trips through the day by mode or route, and `service_span`
+gives the first and last trip of each route.
 
 `read_feed` with a `time_window` reads only the stop times in it, so large feeds fit in
 memory. `feed_to_gdfs` and `load_feeds` select a service day by `weekday`, `date` or
@@ -151,18 +168,96 @@ fig, ax = ga.plot_isochrones(grid)
 
 `build_multiplex` splits the routes at their stops and links each stop on foot to the nearest
 street node within `max_link_distance` (50 m by default). Stops farther away stay unlinked,
-with a warning. Each route has its own stop nodes, and the expected wait (half the headway) is
-counted once per ride.
+with a warning. Each route has its own stop nodes, its rides run one way, in the route's
+direction, and the expected wait (half the headway) is counted once per ride.
 
-These measures describe the structure of the network. For timetable routing, use R5 or
-OpenTripPlanner.
+These measures describe the structure of the network, with expected waits in place of a
+timetable; `timetable_travel_time_matrix` follows the timetable itself (below).
+
+## Accessibility to opportunities
+
+```python
+schools = ga.osm_features(area, {"amenity": "school"}, CRS)  # or jobs, with their counts
+cells = ga.create_square_grid(nodes, side_length=250, study_area=area)
+matrix = ga.travel_time_matrix(m_nodes, m_edges, cells, schools, cutoff=45)  # minutes
+
+ga.cumulative_opportunities(matrix, thresholds=(15, 30, 45), origins=cells)
+ga.gravity_accessibility(matrix, half_life=15, origins=cells)  # 0.5 ** (minutes / 15)
+ga.nearest_opportunity(matrix, origins=cells, n=3)  # minutes to the third nearest
+ga.floating_catchment(matrix, schools, cells, supply="places", demand="population", threshold=20)
+```
+
+With a column of counts (jobs at each workplace), pass `destinations` and `opportunities`.
+`floating_catchment` divides each destination's supply among the people who reach it
+(2SFCA, step or half-life weights, balanced against demand inflation by default).
+
+`timetable_travel_time_matrix` routes on the day's timetable instead, as journey planners
+do: leaving every few minutes of a window, with walks and up to `max_rides` rides, it gives
+the median travel time (and other percentiles) to each destination. It runs RAPTOR on the
+walking network, or R5 through r5py with `backend="r5py"` and an OpenStreetMap extract. On
+central Liverpool and central Milan, the two agree with a correlation of 0.99 and a median
+difference under a minute ([`validation/README.md`](validation/README.md)):
+
+```python
+matrix = ga.timetable_travel_time_matrix(
+    feeds, nodes, edges, cells, schools, departure="08:00:00", window=60, step=5
+)
+```
+
+`prepare_timetable` reads the feeds once, for a span of the day, and joins the stops to the
+streets; the matrix, journeys leg by leg (`timetable_itinerary`) and isochrones
+(`timetable_isochrone_grid`) then reuse it. It follows `transfers.txt`, and with
+`wheelchair=True` leaves out the stops and trips marked inaccessible, and the steps
+(`step_free`).
+
+```python
+timetable = ga.prepare_timetable(feeds, nodes, edges, start="07:00:00", end="20:00:00")
+by_hour = ga.timetable_travel_time_matrix(
+    timetable, None, None, cells, schools, departure=["07:30:00", "12:00:00", "18:00:00"],
+    n_jobs=8,
+)
+ga.timetable_itinerary(timetable, origin, destination, "08:15:00")
+```
+
+People live and work where the census counts them, by census area: `areal_interpolation`
+moves the counts to the grid. Reading the census is left to the notebooks, since each
+country publishes it in its own way: `docs/notebooks/census.py` reads Italy's (ISTAT),
+England and Wales's (ONS) and France's (INSEE), residents and workers, for the examples; copy it next to your
+own notebook to use it. `lorenz_curve`, `gini` and `palma_ratio` measure how evenly
+accessibility is shared, weighted by population; `zonal_summary` averages a grid over
+wards or census areas.
+
+```python
+import census  # docs/notebooks/census.py
+
+sections = census.istat_sections(area, "Lombardia", crs=CRS)
+cells["population"] = ga.areal_interpolation(sections, cells)["population"]
+ga.gini(access["within_20"], weights=cells["population"])
+```
+
+## Command line
+
+```bash
+gtfs-access sources                       # the open data sources and their licences
+gtfs-access validate milano_atm           # a source key, or a GTFS zip or folder
+gtfs-access profile feed.zip --span       # first and last trip of each route
+gtfs-access ptal --place "Milano, Lombardia, Italia" --feeds milano_atm lombardia_trenord     --out ptal.gpkg --map ptal.png        # needs the [osm] extra
+gtfs-access access --place "Liverpool, UK" --feeds bods_north_west --osm amenity=school     --out schools.gpkg --map schools.png  # opportunities within reach, on the timetable
+gtfs-access isochrone --from 53.4075 -2.9776 --feeds bods_north_west --out lime_street.gpkg
+gtfs-access itinerary --from 53.3947 -3.0137 --to 53.4076 -2.9774 --feeds bods_north_west
+```
+
+`access` takes destinations from a file (`--destinations`: GeoPackage, GeoJSON, or CSV with
+`lat` and `lon`, and `--opportunities` for a column of counts) or from OpenStreetMap
+(`--osm`); `--wheelchair` makes the journeys step-free.
 
 ## Documentation
 
 The [documentation](https://gtfs-access.readthedocs.io/en/latest/) has the API reference
 and a User Guide of notebooks that download their own data: PTAL, service supply and a
-multiplex network for Milan, and the validation against TfL's PTAL grid for London. To build
-the documentation locally, `pip install -e ".[docs]"` and `make html` in `docs/`.
+multiplex network for Milan, the jobs within reach in the Liverpool City Region and in
+Grenoble (on foot and by wheelchair), and the validation against TfL's PTAL grid for London.
+To build the documentation locally, `pip install -e ".[docs]"` and `make html` in `docs/`.
 
 `examples/` builds the PTAL of the Liverpool City Region and its maps from open data:
 the ONS boundary, OpenStreetMap, BODS and National Rail.

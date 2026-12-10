@@ -1,28 +1,28 @@
 {
   "comparable_cells": {
     "cells": 157832,
-    "pearson_ai": 0.882,
-    "spearman_ai": 0.861,
+    "pearson_ai": 0.893,
+    "spearman_ai": 0.875,
     "mean_ai_tfl": 8.6,
-    "mean_ai_ours": 6.65,
-    "median_abs_diff_ai": 1.38,
-    "band_exact": 0.54,
-    "band_within_one": 0.865,
-    "band_ours_lower": 0.317,
-    "band_ours_higher": 0.143
+    "mean_ai_ours": 7.01,
+    "median_abs_diff_ai": 1.26,
+    "band_exact": 0.565,
+    "band_within_one": 0.883,
+    "band_ours_lower": 0.276,
+    "band_ours_higher": 0.159
   },
   "all_cells": {
     "cells": 159451,
-    "pearson_ai": 0.881,
-    "spearman_ai": 0.861,
+    "pearson_ai": 0.891,
+    "spearman_ai": 0.875,
     "mean_ai_tfl": 8.65,
-    "mean_ai_ours": 6.71,
-    "median_abs_diff_ai": 1.39,
-    "band_exact": 0.539,
-    "band_within_one": 0.864,
-    "band_ours_lower": 0.318,
-    "band_ours_higher": 0.143
+    "mean_ai_ours": 7.07,
+    "median_abs_diff_ai": 1.27,
+    "band_exact": 0.564,
+    "band_within_one": 0.882,
+    "band_ours_lower": 0.277,
+    "band_ours_higher": 0.159
   },
   "excluded_near_rail": 0,
-  "seconds": 98
+  "seconds": 240
 }
