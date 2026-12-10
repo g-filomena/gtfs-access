@@ -87,3 +87,69 @@ def test_cli_feeds(catalog, capsys):
     main(["--folder", str(catalog), "feeds", "--point", "45.19", "5.72"])
     out = capsys.readouterr().out
     assert "mdb-1" in out and "mdb-6" not in out
+
+
+def test_find_feeds_on_transitland(monkeypatch):
+    pages = [
+        {
+            "feeds": [
+                {
+                    "onestop_id": "f-u-flixbus",
+                    "name": None,
+                    "urls": {"static_current": "http://example.org/flix.zip"},
+                    "license": {"spdx_identifier": "ODbL-1.0", "url": "https://example.org/l"},
+                    "feed_state": {
+                        "feed_version": {
+                            "fetched_at": "2026-12-07T11:29:52Z",
+                            "geometry": {"coordinates": [[[-9, 38], [23, 42], [10, 53], [-9, 38]]]},
+                        }
+                    },
+                },
+            ],
+            "meta": {"after": 5},
+        },
+        {
+            "feeds": [
+                {
+                    "onestop_id": "f-u0h0-tag",
+                    "name": "TAG",
+                    "urls": {"static_current": "https://example.org/sem.zip"},
+                    "license": {},
+                    "feed_state": {
+                        "feed_version": {
+                            "fetched_at": "2026-12-08T11:19:04Z",
+                            "geometry": {
+                                "coordinates": [
+                                    [[5.6, 45.1], [5.9, 45.1], [5.9, 45.3], [5.6, 45.1]]
+                                ]
+                            },
+                        }
+                    },
+                },
+                {"onestop_id": "f-empty", "urls": {}, "feed_state": None},
+            ],
+            "meta": {},
+        },
+    ]
+    asked = []
+
+    def get(path, params):
+        asked.append(dict(params))
+        return pages[len(asked) - 1]
+
+    monkeypatch.setattr(gs, "_transitland_get", get)
+    found = ga.find_feeds(point=(45.19, 5.72), catalog="transitland")
+    assert found["feed"].tolist() == ["f-u0h0-tag", "f-u-flixbus"]  # local first; no stops: out
+    assert found.loc[0, "fetched"] == "2026-12-08" and found.loc[1, "licence"] == "ODbL-1.0"
+    assert found.loc[0, "latest"].endswith("/feeds/f-u0h0-tag/download_latest_feed_version")
+    assert asked[0]["bbox"] == "5.72,45.19,5.72,45.19" and asked[1]["after"] == 5
+    with pytest.raises(ValueError, match="by area"):
+        ga.find_feeds(catalog="transitland")
+    with pytest.raises(ValueError, match="country"):
+        ga.find_feeds(point=(45.19, 5.72), country="FR", catalog="transitland")
+
+
+def test_transitland_search_needs_a_key(monkeypatch):
+    monkeypatch.delenv("TRANSITLAND_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="TRANSITLAND_API_KEY"):
+        ga.find_feeds(point=(45.19, 5.72), catalog="transitland")

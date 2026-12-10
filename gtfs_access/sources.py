@@ -324,10 +324,18 @@ def find_feeds(
     bbox: tuple[float, float, float, float] | None = None,
     country: str | None = None,
     include_inactive: bool = False,
+    catalog: str = "mobility_database",
     folder: str | os.PathLike | None = None,
     max_age_days: float = 7,
 ) -> pd.DataFrame:
-    """The GTFS feeds of the Mobility Database that cover an area, to ``fetch`` by their id.
+    """The GTFS feeds that cover an area, to ``fetch`` by their id.
+
+    ``catalog`` is ``"mobility_database"`` (the default: no account needed) or
+    ``"transitland"``, which needs a free API key in ``TRANSITLAND_API_KEY`` and an area,
+    and is often more complete and up to date; its ids are Onestop IDs (``f-u0h0-tag``), its
+    ``url`` the producer's, ``latest`` Transitland's copy, ``fetched`` the day it last read
+    the feed, and its boxes those of the stops of the latest version. ``country``,
+    ``official``, ``replaced_by`` and the place columns are the Mobility Database's only.
 
     The area is ``area`` (a GeoDataFrame, a GeoSeries or a Shapely geometry in EPSG:4326),
     ``point`` (lat, lon) or ``bbox`` (west, south, east, north, in degrees); without any,
@@ -346,13 +354,10 @@ def find_feeds(
     left out, unless ``include_inactive``. Each feed has a licence of its own: check it
     before publishing what you make with it.
     """
-    table = _catalog(folder, max_age_days)
-    if country is not None:
-        table = table.loc[table["country"].str.upper().eq(country.upper())]
-    if not include_inactive:
-        table = table.loc[table["status"].isin(["active", "development"])]
     if sum(value is not None for value in (area, point, bbox)) > 1:
         raise ValueError("give one of area, point and bbox")
+    if catalog not in ("mobility_database", "transitland"):
+        raise ValueError("catalog must be 'mobility_database' or 'transitland'")
     if point is not None:
         lat, lon = point
         bbox = (lon, lat, lon, lat)
@@ -362,7 +367,19 @@ def find_feeds(
 
         if isinstance(area, BaseGeometry):
             area = gpd.GeoSeries([area], crs=4326)
-        bbox = tuple(area.to_crs(4326).total_bounds)
+        bbox = tuple(float(value) for value in area.to_crs(4326).total_bounds)
+    if catalog == "transitland":
+        if country is not None:
+            raise ValueError("country is for the Mobility Database: Transitland does not give it")
+        if bbox is None:
+            raise ValueError("Transitland is searched by area: give area, point or bbox")
+        table = _transitland_feeds(bbox)
+    else:
+        table = _catalog(folder, max_age_days)
+    if country is not None:
+        table = table.loc[table["country"].str.upper().eq(country.upper())]
+    if not include_inactive:
+        table = table.loc[table["status"].isin(["active", "development"])]
     if bbox is not None:
         west, south, east, north = bbox
         known = table[["west", "south", "east", "north"]].notna().all(axis=1)
@@ -378,6 +395,72 @@ def find_feeds(
         ["_size", "official"], ascending=[True, False]
     )
     return order.drop(columns=["_size", "authentication"], errors="ignore").reset_index(drop=True)
+
+
+TRANSITLAND_API = "https://transit.land/api/v2/rest"
+
+
+def _transitland_get(path: str, params: dict) -> dict:
+    """A page of Transitland's REST API, the key in a header (not in the URL)."""
+    api_key = os.environ.get("TRANSITLAND_API_KEY")
+    if not api_key:
+        raise RuntimeError(
+            "Transitland needs an API key. Sign in at https://www.transit.land, create an API "
+            "key (the free plan is enough) and set it in the TRANSITLAND_API_KEY environment "
+            "variable; or search the Mobility Database, which needs none."
+        )
+    request = urllib.request.Request(
+        f"{TRANSITLAND_API}/{path}?{urllib.parse.urlencode(params)}",
+        headers={"apikey": api_key, "User-Agent": USER_AGENT},
+    )
+    with urllib.request.urlopen(request, timeout=120) as response:
+        return json.load(response)
+
+
+def _transitland_feeds(bbox: tuple[float, float, float, float], limit: int = 100) -> pd.DataFrame:
+    """The GTFS feeds of Transitland whose stops lie in ``bbox``, a row each."""
+    west, south, east, north = bbox
+    params = {"spec": "gtfs", "bbox": f"{west},{south},{east},{north}", "limit": limit}
+    rows = []
+    while True:
+        page = _transitland_get("feeds", params)
+        for feed in page.get("feeds", []):
+            state = feed.get("feed_state") or {}
+            version = state.get("feed_version") or {}
+            points = [
+                point
+                for ring in ((version.get("geometry") or {}).get("coordinates") or [])
+                for point in ring
+            ]
+            lons = [point[0] for point in points]
+            lats = [point[1] for point in points]
+            licence = feed.get("license") or {}
+            onestop = feed["onestop_id"]
+            rows.append(
+                {
+                    "feed": onestop,
+                    "provider": feed.get("name") or onestop,
+                    "status": "active",
+                    "url": (feed.get("urls") or {}).get("static_current"),
+                    "latest": f"{TRANSITLAND_API}/feeds/{onestop}/download_latest_feed_version",
+                    "licence": licence.get("spdx_identifier") or None,
+                    "licence_url": licence.get("url") or None,
+                    "fetched": (version.get("fetched_at") or "")[:10] or None,
+                    "west": min(lons) if lons else None,
+                    "south": min(lats) if lats else None,
+                    "east": max(lons) if lons else None,
+                    "north": max(lats) if lats else None,
+                }
+            )
+        after = (page.get("meta") or {}).get("after")
+        if not after or not page.get("feeds"):
+            break
+        params = {**params, "after": after}
+    columns = ["feed", "provider", "status", "url", "latest", "licence", "licence_url", "fetched"]
+    table = pd.DataFrame(rows, columns=[*columns, "west", "south", "east", "north"])
+    for column in ("west", "south", "east", "north"):
+        table[column] = pd.to_numeric(table[column], errors="coerce")
+    return table.assign(official=pd.NA, country=pd.NA)
 
 
 def mobility_database_source(

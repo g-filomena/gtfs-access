@@ -56,17 +56,21 @@ time. `sources_table()` lists them all:
 
 For other places, `find_feeds` searches the catalog of the
 [Mobility Database](https://mobilitydatabase.org) (about 2,600 GTFS feeds, no account
-needed) for the feeds that cover an area, and `fetch` downloads one by its id; a
-Transitland feed downloads by its Onestop ID, with the API key. Each feed keeps its own
-licence (`licence_url`): check it before publishing results.
+needed) for the feeds that cover an area, and `fetch` downloads one by its id. With a
+Transitland API key, `catalog="transitland"` searches Transitland instead, which is usually
+more complete and up to date. Each feed keeps its own licence (`licence_url`): check it
+before publishing results.
 
 ```python
 feeds = ga.find_feeds(point=(45.19, 5.72), country="FR")  # Grenoble
 path = ga.fetch(feeds.loc[0, "feed"])                     # mdb-1055: M réso's trams and buses
+
+feeds = ga.find_feeds(point=(45.19, 5.72), catalog="transitland")
+path = ga.fetch("f-sncf~fr")                              # SNCF's trains, through Transitland
 ```
 
-The catalog is only as good as its entries: some feeds have no bounding box and are not
-found by area (Milan's ATM, for instance), and some are out of date. `walk_network`,
+The Mobility Database is only as good as its entries: some feeds have no bounding box and
+are not found by area (Milan's ATM, for instance), and some are out of date. `walk_network`,
 `osm_boundary` and `osm_stations` get the rest from OpenStreetMap (ODbL).
 
 Feeds cover a few weeks or months at a time, so a fixed date falls outside them sooner or
@@ -106,7 +110,7 @@ fig, ax = ga.plot_ptal_surface(ptal, boundary=comune)
 3. the average waiting time is half the headway plus a reliability factor: 2 minutes for
    buses, 0.75 for the other modes;
 4. the equivalent doorstep frequency is `30 / (walk + wait)`;
-5. the access index of a mode is its best route plus half the others; the AI of a point is
+5. the access index of a mode is its best route plus half the others; the Access Index of a point is
    the sum over the modes.
 
 The result keeps the input columns and adds:
@@ -254,6 +258,7 @@ ga.gini(access["within_20"], weights=cells["population"])
 ```bash
 gtfs-access sources                       # the open data sources and their licences
 gtfs-access feeds --place "Grenoble, France" --country FR  # GTFS feeds that cover a place
+gtfs-access feeds --point 45.19 5.72 --catalog transitland  # the same on Transitland (API key)
 gtfs-access fetch mdb-1055                 # a feed of the Mobility Database, by its id
 gtfs-access validate milano_atm           # a source key, or a GTFS zip or folder
 gtfs-access profile feed.zip --span       # first and last trip of each route

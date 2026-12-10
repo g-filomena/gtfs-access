@@ -7,7 +7,7 @@ London. TfL publishes one point every 100 m, about 160,000 points.
 
 | File | Source |
 | --- | --- |
-| `tfl_ptal_2015_grid.zip` | London Datastore, *Public Transport Accessibility Levels* (TfL, 2015, OGL v2): AI and PTAL of each 100 m grid point; `fetch("tfl_ptal_2015")` |
+| `tfl_ptal_2015_grid.zip` | London Datastore, *Public Transport Accessibility Levels* (TfL, 2015, OGL v2): Access Index and PTAL of each 100 m grid point; `fetch("tfl_ptal_2015")` |
 | `bods_london.zip` | Bus Open Data Service (DfT, OGL v3), GTFS timetables for the London region. It covers London buses, the Underground, the DLR and Tramlink; `fetch("bods_london")` |
 | `london_walk.gpkg`, `london_stations.gpkg` | OpenStreetMap (ODbL), through `walk_network` and `osm_stations` (`london_osm.py`) |
 
@@ -54,17 +54,17 @@ Elizabeth line). The comparison leaves out the 1,619 points near stations opened
 | | Compared points | All points |
 | --- | ---: | ---: |
 | Points | 157,832 | 159,451 |
-| Pearson r, AI | 0.89 | 0.89 |
-| Spearman ρ, AI | 0.88 | 0.88 |
-| Mean AI, TfL / ours | 8.60 / 7.01 | 8.65 / 7.07 |
-| Median absolute AI difference | 1.26 | 1.27 |
+| Pearson r, Access Index | 0.89 | 0.89 |
+| Spearman ρ, Access Index | 0.88 | 0.88 |
+| Mean Access Index, TfL / ours | 8.60 / 7.01 | 8.65 / 7.07 |
+| Median absolute Access Index difference | 1.26 | 1.27 |
 | Same PTAL band | 56% | 56% |
 | Band within one | 88% | 88% |
 | Our band lower / higher | 28% / 16% | 28% / 16% |
 
 The gap depends on how much access a point has:
 
-| TfL AI | Points | Ours / TfL |
+| TfL Access Index | Points | Ours / TfL |
 | --- | ---: | ---: |
 | 0-2.5 | 15,930 | 1.20 |
 | 2.5-5 | 30,342 | 1.08 |
@@ -79,7 +79,7 @@ central London and around the big stations, ours is lower.
 
 These are with `snap="street"`, the default since 0.7: each point and stop is placed on its
 nearest street and walks along it. With `snap="node"`, the nearest street node reached in a
-straight line, as before, the correlation is 0.88, the same band 54% and the mean AI 6.65:
+straight line, as before, the correlation is 0.88, the same band 54% and the mean Access Index 6.65:
 walks to a node at the far end of a long street overstated the distance.
 
 ## Why the two differ
@@ -90,10 +90,10 @@ walks to a node at the far end of a long street overstated the distance.
   OpenStreetMap, with footpaths, cut-throughs and estate paths that the ITN may lack.
 - **Underground routes.** Here a route is a GTFS `route_id`, so one route per
   Underground line. If TfL counts each branch or service pattern of a line as its own route,
-  as its earlier method notes suggest, its AI near the Tube is higher. Its 2015 guide does
+  as its earlier method notes suggest, its Access Index near the Tube is higher. Its 2015 guide does
   not say.
 - **Central London buses.** Bus frequencies in central London have been cut since 2015.
-  This fits the gap growing with the AI.
+  This fits the gap growing with the Access Index.
 - **Service access points.** TfL merges nearby stops into one access point and takes the
   frequency at that access point. Here each GTFS stop is an access point.
 - **The Elizabeth line.** Its core, through central London, opened in 2022; the 2015 grid

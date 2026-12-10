@@ -64,7 +64,7 @@
 - Changed: `compute_ptal` places points and stops on their nearest street and walks along
   it (`snap="street"`), as `travel_time_matrix` does; `snap="node"` keeps the nearest node,
   reached in a straight line. Over London, against TfL's grid, the correlation rises from
-  0.88 to 0.89 and the same band from 54% to 56% of the points; the mean AI from 6.65 to
+  0.88 to 0.89 and the same band from 54% to 56% of the points; the mean Access Index from 6.65 to
   7.01 (TfL's: 8.60).
 - `network_distances` searches, for each group of nearby sources, only the nodes within
   `cutoff` in a straight line when the edges weigh their length, and no longer has SciPy
@@ -87,7 +87,8 @@
 
 - New: `find_feeds` searches the Mobility Database (MobilityData's catalog of about 2,600
   GTFS feeds, CC0, no account needed) for the feeds that cover an area, a point or a box,
-  local feeds first; `fetch` downloads one by its id (`fetch("mdb-1055")`, MobilityData's
+  local feeds first, or Transitland (`catalog="transitland"`, with an API key), usually more
+  complete and up to date; `fetch` downloads one by its id (`fetch("mdb-1055")`, MobilityData's
   copy of the latest version), or a Transitland feed by its Onestop ID (`fetch("f-u0h0-tag")`,
   with `TRANSITLAND_API_KEY`). `mobility_database_source` and `transitland_source` give
   them as sources; on the command line, `gtfs-access feeds --place` and `fetch mdb-<id>`.

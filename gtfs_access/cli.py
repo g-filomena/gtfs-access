@@ -45,15 +45,20 @@ def _feeds(args) -> None:
     if args.place:
         from .osm import osm_boundary
 
-        found = find_feeds(osm_boundary(args.place), country=args.country, folder=args.folder)
+        where = {"area": osm_boundary(args.place)}
     elif args.point:
-        found = find_feeds(point=_point(args.point), country=args.country, folder=args.folder)
+        where = {"point": _point(args.point)}
     elif args.bbox:
-        found = find_feeds(bbox=tuple(args.bbox), country=args.country, folder=args.folder)
+        where = {"bbox": tuple(args.bbox)}
     else:
         raise SystemExit("give --place, --point or --bbox")
-    found["provider"] = found["provider"].str.slice(0, 50)
-    _print(found[["feed", "provider", "municipality", "country", "status", "official"]])
+    found = find_feeds(**where, country=args.country, catalog=args.catalog, folder=args.folder)
+    found["provider"] = found["provider"].astype(str).str.slice(0, 50)
+    if args.catalog == "transitland":
+        columns = ["feed", "provider", "licence", "fetched"]
+    else:
+        columns = ["feed", "provider", "municipality", "country", "status", "official"]
+    _print(found[columns])
 
 
 def _fetch(args) -> None:
@@ -318,6 +323,12 @@ def main(argv: list[str] | None = None) -> None:
     feeds.add_argument("--point", nargs=2, type=float, metavar=("LAT", "LON"))
     feeds.add_argument("--bbox", nargs=4, type=float, metavar=("WEST", "SOUTH", "EAST", "NORTH"))
     feeds.add_argument("--country", help="ISO code of a country, e.g. FR")
+    feeds.add_argument(
+        "--catalog",
+        choices=["mobility_database", "transitland"],
+        default="mobility_database",
+        help="transitland needs TRANSITLAND_API_KEY",
+    )
     feeds.set_defaults(run=_feeds)
 
     fetch = commands.add_parser("fetch", help="download sources, once")

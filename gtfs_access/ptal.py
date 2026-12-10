@@ -12,8 +12,8 @@ The method follows *Assessing transport connectivity in London* (TfL, 2015), tab
    factor ``K`` of 2 minutes for buses and 0.75 for rail, Underground and tram;
 4. total access time ``TAT = walk time + AWT`` and equivalent doorstep frequency
    ``EDF = 0.5 * 60 / TAT``;
-5. the access index of a mode is its largest EDF plus half the sum of the others; the access
-   index (AI) of the point is the sum over modes, and its PTAL is the band of table 2.2.
+5. the access index of a mode is its largest EDF plus half the sum of the others; the Access
+   Index of the point is the sum over modes, and its PTAL is the band of table 2.2.
 
 Every parameter can be changed through :class:`PTALParams`, e.g. for other cities.
 """
@@ -191,7 +191,7 @@ def compute_ptal(
     -------
     geopandas.GeoDataFrame
         A copy of ``points_gdf`` with ``ai`` (access index), ``ptal`` (band), ``ai_<mode>``
-        for every mode of ``params``, ``share_<mode>`` (of the AI) and ``dominant_mode``.
+        for every mode of ``params``, ``share_<mode>`` (of the Access Index) and ``dominant_mode``.
 
     Notes
     -----
