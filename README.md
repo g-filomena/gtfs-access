@@ -46,6 +46,7 @@ time. `sources_table()` lists them all:
 | `bods_<region>` | Bus timetables of England by region (London: also the Underground, the DLR and Tramlink) | OGL v3 |
 | `uk_rail` | National Rail, the Overground and the Elizabeth line | NRE Open Data Licence |
 | `milano_atm`, `lombardia_trenord` | Milan's metro, trams and buses; Lombardy's trains | CC BY |
+| `grenoble_m_reso`, `sncf_france` | Grenoble's trams and buses; France's trains (TGV, Intercités, TER) | ODbL |
 | `naptan` | Stops and stations of Great Britain | OGL v3 |
 | `ons_combined_authorities` | Boundaries of England's combined authorities | OGL v3 |
 | `tfl_ptal_2015` | TfL's PTAL, every 100 m over London | OGL v2 |
@@ -220,8 +221,8 @@ ga.timetable_itinerary(timetable, origin, destination, "08:15:00")
 
 People live and work where the census counts them, by census area: `areal_interpolation`
 moves the counts to the grid. Reading the census is left to the notebooks, since each
-country publishes it in its own way: `docs/notebooks/census.py` reads Italy's (ISTAT) and
-England and Wales's (ONS), residents and workers, for the examples; copy it next to your
+country publishes it in its own way: `docs/notebooks/census.py` reads Italy's (ISTAT),
+England and Wales's (ONS) and France's (INSEE), residents and workers, for the examples; copy it next to your
 own notebook to use it. `lorenz_curve`, `gini` and `palma_ratio` measure how evenly
 accessibility is shared, weighted by population; `zonal_summary` averages a grid over
 wards or census areas.
@@ -254,9 +255,9 @@ gtfs-access itinerary --from 53.3947 -3.0137 --to 53.4076 -2.9774 --feeds bods_n
 
 The [documentation](https://gtfs-access.readthedocs.io/en/latest/) has the API reference
 and a User Guide of notebooks that download their own data: PTAL, service supply and a
-multiplex network for Milan, the jobs within reach in Liverpool, and the validation against
-TfL's PTAL grid for London. To build
-the documentation locally, `pip install -e ".[docs]"` and `make html` in `docs/`.
+multiplex network for Milan, the jobs within reach in the Liverpool City Region and in
+Grenoble (on foot and by wheelchair), and the validation against TfL's PTAL grid for London.
+To build the documentation locally, `pip install -e ".[docs]"` and `make html` in `docs/`.
 
 `examples/` builds the PTAL of the Liverpool City Region and its maps from open data:
 the ONS boundary, OpenStreetMap, BODS and National Rail.

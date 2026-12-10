@@ -8,7 +8,11 @@ file next to your own notebook to use them too.
   their residents (2021) and workers (2011), for the Milan notebook;
 - :func:`ons_output_areas` and :func:`ons_workplace_population`: the Output Areas of
   England and Wales, with their residents and workers (Census 2021), for the Liverpool
-  City Region notebook.
+  City Region notebook;
+- :func:`insee_grid`, :func:`sirene_workplaces` and :func:`epci_boundary`: France's 200 m
+  grid of residents and incomes (INSEE, Filosofi 2021), its establishments with their
+  employees (INSEE, Sirene) and the boundaries of its groupings of municipalities, for the
+  Grenoble notebook.
 
 :func:`gtfs_access.areal_interpolation` moves their counts to the cells of a grid.
 """
@@ -25,6 +29,7 @@ import zipfile
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+from shapely.geometry import box
 from shapely.geometry.base import BaseGeometry
 
 from gtfs_access.sources import (
@@ -60,6 +65,66 @@ ISTAT_REGIONS: dict[str, int] = {
     "Sardegna": 20,
 }
 """ISTAT codes of the Italian regions."""
+
+LICENCE_OUVERTE = (
+    "Licence Ouverte / Open Licence 2.0 (Etalab)",
+    "https://www.etalab.gouv.fr/licence-ouverte-open-licence/",
+)
+
+SIRENE_SOURCE = DataSource(
+    key="insee_sirene",
+    title="Base Sirene des entreprises et de leurs établissements (SIRENE V3 consolidée)",
+    publisher="INSEE, geocoded and served by Opendatasoft",
+    page="https://public.opendatasoft.com/explore/dataset/economicref-france-sirene-v3/",
+    licence=LICENCE_OUVERTE[0],
+    licence_url=LICENCE_OUVERTE[1],
+    attribution="Source : Insee, base Sirene des entreprises et de leurs établissements "
+    "(Licence Ouverte 2.0), géolocalisée par Opendatasoft.",
+    filename="insee_sirene.csv",
+    url="https://public.opendatasoft.com/api/explore/v2.1/catalog/datasets/"
+    "economicref-france-sirene-v3/exports/csv",
+    coverage="The active establishments of France with employees, their headcount band "
+    "and their position; downloaded for a study area by sirene_workplaces",
+)
+"""The establishments of Sirene, which ``sirene_workplaces`` downloads for a study area
+from Opendatasoft's service: not a single file to ``fetch``."""
+
+SIRENE_EMPLOYEES: dict[int, float] = {
+    0: 0.0,
+    1: 1.5,
+    2: 4.0,
+    3: 7.5,
+    11: 14.5,
+    12: 34.5,
+    21: 74.5,
+    22: 149.5,
+    31: 224.5,
+    32: 374.5,
+    41: 749.5,
+    42: 1499.5,
+    51: 3499.5,
+    52: 7499.5,
+    53: 10000.0,
+}
+"""Employees of an establishment by Sirene's headcount band (``tranche d'effectifs``): the
+middle of the band (00: none; 01: 1 or 2; 02: 3 to 5; ...; 53: 10,000 or more)."""
+
+
+def epci_source(code: str) -> DataSource:
+    """The boundary of a French grouping of municipalities (EPCI), by its SIREN code."""
+    return DataSource(
+        key=f"france_epci_{code}",
+        title=f"Contour de l'EPCI {code} (API Découpage administratif)",
+        publisher="IGN Admin Express, through geo.api.gouv.fr (DINUM, Etalab)",
+        page="https://geo.api.gouv.fr/decoupage-administratif",
+        licence=LICENCE_OUVERTE[0],
+        licence_url=LICENCE_OUVERTE[1],
+        attribution="Source : IGN, Admin Express, via geo.api.gouv.fr (Licence Ouverte 2.0).",
+        filename=f"france_epci_{code}.geojson",
+        url=f"https://geo.api.gouv.fr/epcis/{code}?fields=nom,code,population"
+        "&format=geojson&geometry=contour",
+        coverage="The boundary, name and population of the EPCI",
+    )
 
 
 def istat_source(region: int, year: int = 2021) -> DataSource:
@@ -163,6 +228,23 @@ SOURCES: dict[str, DataSource] = {
             "MSOA and local authority of England and Wales, 21 March 2021",
         ),
         ONS_OUTPUT_AREAS_SOURCE,
+        DataSource(
+            key="insee_filosofi_2021",
+            title="Revenus, pauvreté et niveau de vie en 2021, données au carreau de 200 m "
+            "(Filosofi)",
+            publisher="Institut national de la statistique et des études économiques (INSEE)",
+            page="https://www.insee.fr/fr/statistiques/8735162",
+            licence=LICENCE_OUVERTE[0],
+            licence_url=LICENCE_OUVERTE[1],
+            attribution="Source : Insee, Filosofi 2021, données carroyées à 200 m "
+            "(Licence Ouverte 2.0).",
+            filename="Filosofi2021_carreaux_200m_csv.zip",
+            url="https://www.insee.fr/fr/statistiques/fichier/8735162/"
+            "Filosofi2021_carreaux_200m_csv.zip",
+            coverage="Residents, households, households in poverty and incomes on the 200 m "
+            "grid of France (EPSG:3035), metropolitan France, Martinique and La Réunion",
+        ),
+        SIRENE_SOURCE,
     ]
 }
 """The census files these helpers read, by key: pass them to ``gtfs_access.fetch``."""
@@ -386,3 +468,109 @@ def ons_workplace_population(area, crs=None, *, folder=None) -> gpd.GeoDataFrame
         f"{ONS_OUTPUT_AREAS_SOURCE.attribution} {SOURCES['ons_census_2021_wp001'].attribution}"
     )
     return _finish(areas, area, crs, attribution)
+
+
+def epci_boundary(code: str, crs=None, *, folder=None) -> gpd.GeoDataFrame:
+    """The boundary of a French grouping of municipalities (EPCI): ``nom``, ``code`` and
+    ``population``, in ``crs`` (WGS 84 by default). Grenoble-Alpes-Métropole: 200040715."""
+    frame = gpd.read_file(fetch(epci_source(code), folder))
+    frame.attrs["attribution"] = epci_source(code).attribution
+    return frame.to_crs(crs) if crs is not None else frame
+
+
+def insee_grid(area, crs=None, *, folder=None) -> gpd.GeoDataFrame:
+    """The inhabited 200 m cells of France's grid that intersect ``area`` (INSEE, Filosofi 2021).
+
+    Returns the cells as squares with ``idcar_200m``, ``population`` (``ind``: residents),
+    ``households`` (``men``), ``poor_households`` (``men_pauv``: below the poverty line, 60%
+    of the median standard of living), ``living_standard`` (``ind_snv`` over ``ind``: the
+    mean yearly standard of living of the residents, in euros) and the other counts of the
+    file under their own names (households by size and tenure, dwellings by age, residents
+    by age), in ``crs`` (ETRS89-LAEA, EPSG:3035, by default). The cells with fewer than 11
+    households carry values imputed from their neighbours (``i_est_200`` 1). The file is
+    about 90 MB, for all of metropolitan France.
+    """
+    area = _area(area)
+    west, south, east, north = area.to_crs(3035).total_bounds
+    source = SOURCES["insee_filosofi_2021"]
+    path = fetch(source, folder)
+    frames = []
+    with zipfile.ZipFile(path) as archive, archive.open("carreaux_200m_met.csv") as fh:
+        for chunk in pd.read_csv(fh, chunksize=500_000):
+            ids = chunk["idcar_200m"].str.extract(r"N(\d+)E(\d+)$").astype(float)
+            inside = ids[1].between(west - 200, east) & ids[0].between(south - 200, north)
+            if inside.any():
+                frames.append(
+                    chunk.loc[inside].assign(_y=ids.loc[inside, 0], _x=ids.loc[inside, 1])
+                )
+    cells = (
+        pd.concat(frames, ignore_index=True)
+        if frames
+        else pd.DataFrame(columns=["idcar_200m", "ind", "men", "men_pauv", "ind_snv", "_x", "_y"])
+    )
+    squares = [box(x, y, x + 200, y + 200) for x, y in zip(cells["_x"], cells["_y"], strict=True)]
+    cells = cells.drop(columns=["_x", "_y"]).rename(
+        columns={"ind": "population", "men": "households", "men_pauv": "poor_households"}
+    )
+    cells["living_standard"] = cells["ind_snv"] / cells["population"].where(cells["population"] > 0)
+    grid = gpd.GeoDataFrame(cells, geometry=squares, crs=3035)
+    return _finish(grid, area, crs, source.attribution)
+
+
+def sirene_workplaces(area, crs=None, *, folder=None) -> gpd.GeoDataFrame:
+    """Where people work in France: the establishments of Sirene with employees, as points.
+
+    The active establishments (``etatAdministratif`` A) with at least one employee in their
+    latest headcount band, within the bounding box of ``area``, from INSEE's Sirene as
+    geocoded by Opendatasoft. Returns ``workers`` (the middle of the band: see
+    ``SIRENE_EMPLOYEES``), ``band`` (its code), ``section`` (the activity, NAF section) and
+    the point, in ``crs`` (WGS 84 by default); not the names of the establishments, some of
+    which are people's. Only employees count (not the self-employed), at the address of
+    their establishment, as last declared to INSEE: a firm may declare its staff at its
+    head office.
+    """
+    area = _area(area)
+    left, bottom, right, top = area.to_crs(4326).total_bounds
+    # rounded outwards, to about 100 m, so that the cached file serves the same area again
+    west, south = np.floor(left * 1e3) / 1e3, np.floor(bottom * 1e3) / 1e3
+    east, north = np.ceil(right * 1e3) / 1e3, np.ceil(top * 1e3) / 1e3
+    tag = hashlib.sha1(f"{west},{south},{east},{north}".encode()).hexdigest()[:10]
+    path = data_dir(folder) / f"insee_sirene_{tag}.csv"
+    if not path.exists():
+        query = urllib.parse.urlencode(
+            {
+                "select": "trancheeffectifsetablissementtriable,sectionetablissement,"
+                "geolocetablissement",
+                "where": 'etatadministratifetablissement="Actif" and '
+                "trancheeffectifsetablissementtriable>=1 and "
+                f"in_bbox(geolocetablissement, {south}, {west}, {north}, {east})",
+                "delimiter": ";",
+            }
+        )
+        url = f"{SIRENE_SOURCE.url}?{query}"
+        partial = path.with_suffix(".part.csv")
+        for attempt in range(3):
+            try:
+                request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+                with urllib.request.urlopen(request, timeout=600) as response:
+                    partial.write_bytes(response.read())
+                break
+            except OSError as error:
+                if attempt == 2:
+                    raise RuntimeError(f"could not read Sirene: {error}") from error
+                time.sleep(10 * 2**attempt)
+        partial.replace(path)
+        write_record(SIRENE_SOURCE, path, url)
+    table = pd.read_csv(path, sep=";", encoding="utf-8-sig").dropna(subset=["geolocetablissement"])
+    lat_lon = table["geolocetablissement"].str.split(",", expand=True).astype(float)
+    band = table["trancheeffectifsetablissementtriable"].astype(int)
+    places = gpd.GeoDataFrame(
+        {
+            "workers": band.map(SIRENE_EMPLOYEES).fillna(0.0),
+            "band": band,
+            "section": table["sectionetablissement"],
+        },
+        geometry=gpd.points_from_xy(lat_lon[1], lat_lon[0]),
+        crs=4326,
+    )
+    return _finish(places, area, crs, SIRENE_SOURCE.attribution)

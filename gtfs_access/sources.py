@@ -164,6 +164,33 @@ SOURCES: dict[str, DataSource] = {
             coverage="Trenord regional and suburban trains (S lines) and Malpensa Express",
         ),
         DataSource(
+            key="grenoble_m_reso",
+            title="Horaires théoriques du réseau TAG (M réso), GTFS",
+            publisher="Mobilités M - Syndicat Mixte des Mobilités de l'Aire Grenobloise (SMMAG)",
+            page="https://transport.data.gouv.fr/datasets/horaires-theoriques-du-reseau-tag",
+            licence=ODBL[0],
+            licence_url=ODBL[1],
+            attribution="Mobilités M - SMMAG, horaires théoriques du réseau TAG (ODbL).",
+            filename="grenoble_m_reso.zip",
+            url="https://data.mobilites-m.fr/api/gtfs/SEM",
+            coverage="Trams and buses of the Grenoble area (M réso, formerly TAG), with the "
+            "step-free access of stops and vehicles",
+        ),
+        DataSource(
+            key="sncf_france",
+            title="Horaires des TGV, Intercités et TER, GTFS",
+            publisher="SNCF Voyageurs",
+            page="https://transport.data.gouv.fr/datasets/horaires-sncf",
+            licence=ODBL[0],
+            licence_url=ODBL[1],
+            attribution="SNCF Voyageurs, horaires des TGV, Intercités et TER (ODbL).",
+            filename="sncf_france.zip",
+            url="https://eu.ftp.opendatasoft.com/sncf/plandata/"
+            "Export_OpenData_SNCF_GTFS_NewTripId.zip",
+            coverage="Every TGV, Intercités and TER train of France, and the coaches that "
+            "stand in for them",
+        ),
+        DataSource(
             key="tfl_ptal_2015",
             title="Public Transport Accessibility Levels, 2015 grid values",
             publisher="Transport for London, through the London Datastore",

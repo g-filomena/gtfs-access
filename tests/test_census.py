@@ -180,3 +180,66 @@ def test_output_area_pages_are_checked_and_retried(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="gave none"):
         census._output_area_boundaries(other, tmp_path)
     assert len(list(tmp_path.glob("ons_output_areas_2021_*.gpkg"))) == 1
+
+
+def test_insee_grid_reads_the_cells_of_the_area(tmp_path):
+    # two cells by Grenoble (ETRS89-LAEA), one far away; their lower-left corners in the id
+    rows = pd.DataFrame(
+        {
+            "idcar_200m": [
+                "CRS3035RES200mN2470000E3990000",
+                "CRS3035RES200mN2470000E3990200",
+                "CRS3035RES200mN2029400E4259000",
+            ],
+            "i_est_200": [0, 1, 0],
+            "ind": [100.0, 0.0, 5.0],
+            "men": [40.0, 0.0, 2.0],
+            "men_pauv": [10.0, 0.0, 1.0],
+            "ind_snv": [2_000_000.0, 0.0, 100_000.0],
+        }
+    )
+    path = tmp_path / census.SOURCES["insee_filosofi_2021"].filename
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("carreaux_200m_met.csv", rows.to_csv(index=False))
+    area = gpd.GeoSeries([box(3990050, 2470050, 3990300, 2470150)], crs=3035)
+    grid = census.insee_grid(area, folder=tmp_path)
+    assert grid["idcar_200m"].tolist() == rows["idcar_200m"].tolist()[:2]
+    assert grid["population"].tolist() == [100.0, 0.0]
+    assert grid["poor_households"].tolist() == [10.0, 0.0]
+    assert grid["living_standard"].iloc[0] == pytest.approx(20_000)
+    assert pd.isna(grid["living_standard"].iloc[1])
+    assert grid.geometry.iloc[0].bounds == (3990000, 2470000, 3990200, 2470200)
+    assert "Filosofi 2021" in grid.attrs["attribution"]
+
+
+def test_sirene_workplaces_count_the_middle_of_each_band(tmp_path, monkeypatch):
+    answer = (
+        "﻿trancheeffectifsetablissementtriable;sectionetablissement;geolocetablissement\n"
+        "1;Commerce;45.19, 5.72\n"
+        "32;Industrie manufacturière;45.20, 5.70\n"
+        "11;Enseignement;\n"
+        "53;Santé humaine;46.50, 5.70\n"
+    ).encode()
+    asked = []
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def urlopen(request, timeout):
+        asked.append(request.full_url)
+        return Response(answer)
+
+    monkeypatch.setattr(census.urllib.request, "urlopen", urlopen)
+    area = gpd.GeoSeries([box(5.6, 45.1, 5.8, 45.3)], crs=4326)
+    places = census.sirene_workplaces(area, folder=tmp_path)
+    assert places["workers"].tolist() == [1.5, 374.5]  # no position, out of the area: left out
+    assert places["band"].tolist() == [1, 32]
+    assert "in_bbox" in asked[0] and "Actif" in json.dumps(asked[0])
+    # cached, with its record
+    again = census.sirene_workplaces(area, folder=tmp_path)
+    assert len(asked) == 1 and len(again) == 2
+    assert list(tmp_path.glob("insee_sirene_*.csv.source.json"))

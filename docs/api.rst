@@ -206,8 +206,8 @@ Population and workplaces
 
 ``areal_interpolation`` moves counts of people (residents, workers) from census areas to
 an analysis grid. Reading the census itself is left to the notebooks: each country
-publishes it in its own way, and ``docs/notebooks/census.py`` reads those of Italy (ISTAT)
-and of England and Wales (ONS) for the examples.
+publishes it in its own way, and ``docs/notebooks/census.py`` reads those of Italy (ISTAT),
+England and Wales (ONS) and France (INSEE) for the examples.
 
 .. autosummary::
    :toctree: api/
