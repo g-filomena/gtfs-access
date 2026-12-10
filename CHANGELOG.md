@@ -8,7 +8,8 @@
   cells, schools, workplaces) on a multiplex network or on foot. Each place is put on its
   nearest street (not the network's islands) and walks to it, then along it to either
   end; two places on one street are joined along it, and places that coincide are 0
-  minutes apart. `cumulative_opportunities`, `gravity_accessibility` (a negative exponential with a
+  minutes apart; edges without `u` and `v` (a file of street lines) join the nodes nearest
+  their ends. `cumulative_opportunities`, `gravity_accessibility` (a negative exponential with a
   half-life in minutes) and `nearest_opportunity` (the nearest, or the `n`-th) turn it into
   accessibility measures.
 - New: `floating_catchment`, the two-step floating catchment area (2SFCA): opportunities per
@@ -22,7 +23,8 @@
 - New: `lorenz_curve`, `gini` and `palma_ratio`, weighted by population if given, and
   `zonal_summary`, which averages grid values over zones by area or population.
 - New: `osm_features` gets destinations from OpenStreetMap (schools, hospitals, shops) as
-  points; with none in the area, an empty result, without retrying the servers.
+  points; with none in the area, an empty result (with a warning, and not cached) after
+  asking a second server: one that runs out of time also answers with none.
 - The measures take a matrix of one departure: given one of several (with a `departure`
   column), they raise an error rather than count each pair once per departure.
 - New: `timetable_travel_time_matrix` routes on the day's timetable rather than with
@@ -45,7 +47,9 @@
   day, with a `departure` column) and routes the origins in parallel (`n_jobs`).
 - New: `transfers.txt` is followed: transfers of type 3 are not allowed, and those of type
   2 take at least their `min_transfer_time`. Rows for some routes or trips only
-  (`from_route_id`, `to_trip_id`...) are left out, rather than applied to every journey.
+  (`from_route_id`, `to_trip_id`...) are left out, rather than applied to every journey;
+  rows for a station apply to each of its stops, unless a row for the stop says otherwise.
+  A transfer with no walk between its stops (too far, or to an island) is not made.
 - New: `wheelchair=True` leaves out the stops (`wheelchair_boarding`, or their station's) and
   the trips (`wheelchair_accessible`) marked inaccessible; `"strict"` keeps only those marked
   accessible. Either walks without steps: `step_free` leaves out the ways tagged
@@ -82,7 +86,8 @@
   2011, by census section: workers in firms, public bodies and non-profits) and
   `ons_workplace_population` (England and Wales, Census 2021, by workplace Output Area),
   with `istat_workplaces_2011`, `istat_sections_2011_r<NN>` and `ons_census_2021_wp001` in
-  `SOURCES`.
+  `SOURCES`. The Output Areas are read page by page from the ONS's service, each page
+  checked and retried, and kept only when all were read.
 
 ### Feeds
 

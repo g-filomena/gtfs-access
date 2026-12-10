@@ -209,14 +209,6 @@ def compute_ptal(
     modes = list(params.max_walk)
 
     out = points_gdf.copy()
-    origins = gpd.GeoDataFrame(
-        geometry=points_gdf.to_crs(nodes_gdf.crs).geometry.centroid.values, crs=nodes_gdf.crs
-    )
-    origins["origin"] = np.arange(len(origins))
-    origins = assign_nearest_node(
-        origins, nodes_gdf, node_id=node_id, output_column="node", distance_column="snap"
-    )
-
     if snap not in ("node", "street"):
         raise ValueError("snap must be 'node' or 'street'")
     per_origin = pd.DataFrame(columns=["origin", "mode", "ai", "n_routes", "walk"])
@@ -238,6 +230,13 @@ def compute_ptal(
             right_index=True,
         )
     elif not stops.empty:
+        origins = gpd.GeoDataFrame(
+            geometry=points_gdf.to_crs(nodes_gdf.crs).geometry.centroid.values, crs=nodes_gdf.crs
+        )
+        origins["origin"] = np.arange(len(origins))
+        origins = assign_nearest_node(
+            origins, nodes_gdf, node_id=node_id, output_column="node", distance_column="snap"
+        )
         stops = assign_nearest_node(
             stops, nodes_gdf, node_id=node_id, output_column="node", distance_column="stop_snap"
         )

@@ -236,6 +236,16 @@ def test_matrix_on_a_plain_walking_network():
     matrix = ga.travel_time_matrix(nodes, edges, places, places, node_id="nodeID", layer=None)
     times = matrix.set_index(["origin", "destination"])["time"]
     assert times["a", "b"] == pytest.approx(320 * 60 / 4800)
+    # edges without u and v (a shapefile of streets): their ends are the nearest nodes
+    bare = ga.travel_time_matrix(
+        nodes, edges.drop(columns=["u", "v"]), places, places, node_id="nodeID", layer=None
+    )
+    assert bare.equals(matrix)
+    origin = gpd.GeoDataFrame(geometry=[Point(0, 0)], crs=CRS)
+    walk = ga.travel_times(
+        nodes, edges.drop(columns=["u", "v"]), origin, node_id="nodeID", layer=None
+    )
+    assert len(walk)
 
 
 def _toy_matrix():

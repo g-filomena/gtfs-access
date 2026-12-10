@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import time
 import urllib.parse
 import urllib.request
 import zipfile
@@ -286,21 +287,17 @@ def _output_area_boundaries(area: gpd.GeoSeries, folder) -> gpd.GeoDataFrame:
                 "f": "geojson",
             }
         )
-        request = urllib.request.Request(
-            f"{ONS_OUTPUT_AREAS_SOURCE.url}?{query}", headers={"User-Agent": USER_AGENT}
-        )
-        with urllib.request.urlopen(request, timeout=300) as response:
-            page = json.load(response)
-        features = page.get("features", [])
+        page = _arcgis_page(f"{ONS_OUTPUT_AREAS_SOURCE.url}?{query}")
+        features = page["features"]
         if features:
             frames.append(gpd.GeoDataFrame.from_features(features, crs=4326))
         if not page.get("properties", {}).get("exceededTransferLimit") and not page.get(
             "exceededTransferLimit"
         ):
             break
-        offset += len(features)
         if not features:
-            break
+            raise RuntimeError("the ONS service said there were more Output Areas, and gave none")
+        offset += len(features)
     columns = ["OA21CD", "LSOA21CD", "LSOA21NM", "geometry"]
     boundaries = (
         gpd.GeoDataFrame(pd.concat(frames, ignore_index=True), crs=4326)[columns]
@@ -308,9 +305,32 @@ def _output_area_boundaries(area: gpd.GeoSeries, folder) -> gpd.GeoDataFrame:
         else gpd.GeoDataFrame(columns=columns, geometry="geometry", crs=4326)
     )
     boundaries = boundaries.drop_duplicates("OA21CD")
-    boundaries.to_file(path, driver="GPKG")
-    write_record(ONS_OUTPUT_AREAS_SOURCE, path, ONS_OUTPUT_AREAS_SOURCE.url)
+    if len(boundaries):  # all pages read: kept, through a temporary file
+        partial = path.with_suffix(".part.gpkg")
+        boundaries.to_file(partial, driver="GPKG")
+        partial.replace(path)
+        write_record(ONS_OUTPUT_AREAS_SOURCE, path, ONS_OUTPUT_AREAS_SOURCE.url)
     return boundaries
+
+
+def _arcgis_page(url: str, *, attempts: int = 3, wait: float = 10.0) -> dict:
+    """A page of an ArcGIS query, retried when the network or the service fails.
+
+    ArcGIS reports its errors in the body of an answer, with HTTP 200: ``{"error": ...}``.
+    """
+    for attempt in range(attempts):
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(request, timeout=300) as response:
+                page = json.load(response)
+            if "error" in page or "features" not in page:
+                raise RuntimeError(f"the ONS service answered: {page.get('error', page)}")
+            return page
+        except (RuntimeError, ValueError, OSError) as error:
+            if attempt == attempts - 1:
+                raise RuntimeError(f"could not read the Output Areas: {error}") from error
+            time.sleep(wait * 2**attempt)
+    raise AssertionError("unreachable")
 
 
 def ons_output_areas(area, crs=None, *, folder=None) -> gpd.GeoDataFrame:

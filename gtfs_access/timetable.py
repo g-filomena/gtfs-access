@@ -44,7 +44,7 @@ from .gtfs import (
     write_feed,
 )
 from .modes import route_type_to_mode
-from .network import _mainland, _point_keys, _snap, _walks, step_free
+from .network import _mainland, _point_keys, _snap, _walks, _with_endpoints, step_free
 
 _OFFSET = 1.0e5  # minutes: larger than any time of a day's timetable
 
@@ -226,17 +226,26 @@ def _read_timetable(feeds, date: dt.date, window: tuple[float, float], wheelchai
                     qualified |= listed[column].astype("string").str.strip().fillna("").ne("")
             listed = listed.loc[~qualified]
         if isinstance(listed, pd.DataFrame) and not listed.empty:
-            transfer_frames.append(
+            rules = _station_rules(
                 pd.DataFrame(
                     {
-                        "from": f"{number}:" + listed["from_stop_id"].astype(str),
-                        "to": f"{number}:" + listed["to_stop_id"].astype(str),
-                        "type": pd.to_numeric(listed.get("transfer_type"), errors="coerce")
+                        "from": listed["from_stop_id"].astype(str).to_numpy(),
+                        "to": listed["to_stop_id"].astype(str).to_numpy(),
+                        "type": pd.to_numeric(_column(listed, "transfer_type"), errors="coerce")
                         .fillna(0)
-                        .astype(int),
-                        "min_time": pd.to_numeric(listed.get("min_transfer_time"), errors="coerce"),
+                        .astype(int)
+                        .to_numpy(),
+                        "min_time": pd.to_numeric(
+                            _column(listed, "min_transfer_time"), errors="coerce"
+                        ).to_numpy(),
                     }
-                )
+                ),
+                feed["stops"],
+            )
+            transfer_frames.append(
+                rules.assign(from_=f"{number}:" + rules["from"], to_=f"{number}:" + rules["to"])
+                .drop(columns=["from", "to"])
+                .rename(columns={"from_": "from", "to_": "to"})[["from", "to", "type", "min_time"]]
             )
     stop_times = pd.concat(time_frames, ignore_index=True)
     stops = pd.concat(stop_frames, ignore_index=True).dropna(subset=["lon", "lat"])
@@ -254,6 +263,38 @@ def _read_timetable(feeds, date: dt.date, window: tuple[float, float], wheelchai
         else pd.DataFrame(columns=["from", "to", "type", "min_time"])
     )
     return stops, stop_times, trips.set_index("trip"), transfers
+
+
+def _column(frame: pd.DataFrame, name: str) -> pd.Series:
+    """A column of ``frame``, or one of NaN when it has none."""
+    return frame[name] if name in frame else pd.Series(np.nan, index=frame.index)
+
+
+def _station_rules(rules: pd.DataFrame, stops: pd.DataFrame) -> pd.DataFrame:
+    """Transfer rules by stop, those given for a station applied to each of its stops.
+
+    A rule for a stop is more specific than one for its station, and wins over it.
+    """
+    if "parent_station" not in stops:
+        return rules
+    parents = stops["parent_station"].astype("string").str.strip()
+    children = (
+        pd.DataFrame({"station": parents, "stop": stops["stop_id"].astype(str)})
+        .loc[lambda frame: frame["station"].fillna("").ne("")]
+        .groupby("station")["stop"]
+        .agg(list)
+    )
+    if children.empty:
+        return rules
+    rules = rules.assign(specific=0)
+    for end in ("from", "to"):
+        station = rules[end].isin(children.index)
+        rules.loc[~station, "specific"] += 1
+        rules[end] = rules[end].map(lambda stop: children.get(stop, [stop]))
+        rules = rules.explode(end)
+    rules = rules.sort_values("specific", kind="stable")
+    rules = rules.drop_duplicates(["from", "to"], keep="last")
+    return rules.drop(columns="specific").reset_index(drop=True)
 
 
 def _patterns(stop_times: pd.DataFrame, stop_index: pd.Index) -> list[_Pattern]:
@@ -490,8 +531,9 @@ def _listed_transfers(
             node_id,
         )
         allowed = allowed.merge(walks, on=["a", "b"], how="left")
-        least = (allowed["min_time"] / 60.0).where(allowed["type"].eq(2))
-        allowed["minutes"] = np.fmax(allowed["metres"] * to_minutes, least)
+        least = (allowed["min_time"] / 60.0).where(allowed["type"].eq(2)).fillna(0.0)
+        # no walk within ``metres`` (or to an island): no transfer, whatever its type
+        allowed["minutes"] = (allowed["metres"] * to_minutes).clip(lower=least)
         allowed = allowed.dropna(subset=["minutes"])
     else:
         allowed = allowed.assign(minutes=pd.Series(dtype=float))
@@ -561,6 +603,7 @@ def prepare_timetable(
                 stacklevel=2,
             )
         edges_gdf = step_free(edges_gdf)
+    edges_gdf = _with_endpoints(nodes_gdf, edges_gdf, node_id=node_id)
     stops, stop_times, trips, listed = _read_timetable(feeds, date, span, wheelchair)
     stop_index = pd.Index(stops["stop"])
     patterns = _patterns(stop_times, stop_index)
@@ -862,8 +905,9 @@ def timetable_travel_time_matrix(
         and the percentile columns, for the pairs reached within ``max_time`` at any of
         them (NaN at the others).
     """
-    percentiles = sorted({int(p) for p in percentiles} | ({50} if not percentiles else set()))
-    several = not isinstance(departure, (str, int, float))
+    percentiles = [int(p) for p in percentiles]
+    percentiles = sorted(set(percentiles) | ({50} if len(percentiles) == 0 else set()))
+    several = not np.isscalar(departure)  # a time, or minutes (NumPy's too)
     departures = list(departure) if several else [departure]
     if not departures:
         raise ValueError("no departure given")

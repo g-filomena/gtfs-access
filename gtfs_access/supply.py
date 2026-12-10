@@ -113,7 +113,7 @@ def build_route_stop_graph(
         start_minutes = (gtfs_time_to_minutes(window[0]) - 60) % (24 * 60)
         end_minutes = gtfs_time_to_minutes(window[1]) + 60
         reading = (minutes_to_gtfs_time(start_minutes), minutes_to_gtfs_time(end_minutes))
-        if gtfs_time_to_minutes(window[1]) - gtfs_time_to_minutes(window[0]) >= 22 * 60:
+        if window_hours(window) >= 22:
             reading = None  # nearly the whole day: read it all
         feed = read_feed(feed, time_window=reading, shapes=False)
     feed = dict(feed)

@@ -411,34 +411,16 @@ def _snap(points: gpd.GeoDataFrame, nodes, edges, node_id: str) -> pd.DataFrame:
     )
 
 
-def _ends(snapped: pd.DataFrame) -> pd.DataFrame:
-    """The two ends of each point's street, with the metres to walk to each."""
-    return pd.concat(
-        [
-            pd.DataFrame(
-                {
-                    "label": snapped["label"],
-                    "node": snapped["u"],
-                    "snap": snapped["off"] + snapped["along"],
-                }
-            ),
-            pd.DataFrame(
-                {
-                    "label": snapped["label"],
-                    "node": snapped["v"],
-                    "snap": snapped["off"] + snapped["length"] - snapped["along"],
-                }
-            ),
-        ],
-        ignore_index=True,
-    )
-
-
-def _street_ends(snapped: pd.DataFrame, minutes: np.ndarray, to_minutes: float) -> pd.DataFrame:
-    """The two ends of each point's street, with the minutes to each: on foot to the street,
-    then along it at the street's own cost."""
+def _street_ends(
+    snapped: pd.DataFrame, minutes: np.ndarray | None = None, to_minutes: float = 1.0
+) -> pd.DataFrame:
+    """The two ends of each point's street, with the cost to each: on foot to the street,
+    then along it at the street's own cost (``minutes``, by street), or in metres without."""
     share = (snapped["along"] / snapped["length"]).clip(0, 1).fillna(0.0).to_numpy()
-    cost = minutes[snapped["edge"].to_numpy()]
+    if minutes is None:
+        cost = snapped["length"].to_numpy(dtype=float)
+    else:
+        cost = minutes[snapped["edge"].to_numpy()]
     off = snapped["off"].to_numpy() * to_minutes
     return pd.concat(
         [
@@ -470,6 +452,7 @@ def _walkable(nodes, edges, *, layer, node_id: str, weight: str, to_minutes: flo
         raise ValueError(f"no two-way edges in layer {layer!r}")
     if edges.index.has_duplicates:
         edges = edges.reset_index(drop=True)
+    edges = _with_endpoints(nodes, edges, node_id=node_id)
     if weight not in edges.columns:
         edges = edges.assign(**{weight: edges.geometry.length * to_minutes})
     mainland = edges.index.isin(_mainland(nodes, edges, node_id).index)
@@ -488,7 +471,7 @@ def _walks(nodes, edges, start: pd.DataFrame, end: pd.DataFrame, metres: float, 
     """
     start = start.loc[start["off"].le(metres)]
     end = end.loc[end["off"].le(metres)]
-    start_ends, end_ends = _ends(start), _ends(end)
+    start_ends, end_ends = _street_ends(start), _street_ends(end)  # in metres
     start_nodes, end_nodes = start_ends["node"].unique(), end_ends["node"].unique()
     # the walks run both ways: from the side with fewer street ends, Dijkstra's cost
     backwards = len(end_nodes) < len(start_nodes)

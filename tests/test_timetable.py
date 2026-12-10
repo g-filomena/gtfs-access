@@ -246,6 +246,21 @@ def test_a_late_window_takes_the_trips_of_the_day_after(tmp_path):
         assert matrix.loc[("A", "C"), "time"] == pytest.approx(16)  # 10' wait, 6' riding
 
 
+def test_a_network_without_u_and_v():
+    nodes, edges = _network()
+    feed = _transfer_feed()
+    options = {"date": DATE, "start": "07:00:00", "end": "10:00:00"}
+    full = ga.prepare_timetable([feed], nodes, edges, **options)
+    bare = ga.prepare_timetable([feed], nodes, edges.drop(columns=["u", "v"]), **options)
+    times = [
+        ga.timetable_travel_time_matrix(
+            tt, None, None, _places("A"), _places("C"), window=1, board_slack=0
+        )["time"].tolist()
+        for tt in (full, bare)
+    ]
+    assert times[0] == times[1]
+
+
 def test_write_feed_reads_back(tmp_path):
     feed = _feed({"T": ("R", [("A", "08:00:00"), ("B", "08:04:00"), ("C", "08:09:00")])})
     feed["stop_times"]["stop_sequence"] = feed["stop_times"]["stop_sequence"].astype(float)
@@ -312,6 +327,20 @@ def test_several_departures_through_the_day():
         for departure, hour in matrix.groupby("departure")
     }
     assert each == {"08:00:00": 1, "08:05:00": 1}
+    # NumPy's numbers: one departure, percentiles as an array
+    one = ga.timetable_travel_time_matrix(
+        _timetable(_transfer_feed()),
+        None,
+        None,
+        _places("A"),
+        _places("C"),
+        departure=np.int64(480),
+        window=1,
+        step=1,
+        board_slack=0,
+        percentiles=np.array([25, 50]),
+    )
+    assert "departure" not in one and one["time"].iloc[0] == pytest.approx(10)
 
 
 def test_a_window_of_zero_times_the_departure_alone():
@@ -395,6 +424,68 @@ def test_transfers_txt(transfer, minutes):
         board_slack=0,
     ).set_index(["origin", "destination"])
     assert matrix.loc[("A", "C"), "time"] == pytest.approx(minutes)
+
+
+@pytest.mark.parametrize(
+    ("rules", "minutes"),
+    [
+        ({"from_stop_id": ["ST"], "to_stop_id": ["ST"], "transfer_type": [3]}, 29),
+        # a rule for the stops is more specific than the station's, and wins
+        ({"from_stop_id": ["ST", "B"], "to_stop_id": ["ST", "B2"], "transfer_type": [3, 0]}, 10),
+    ],
+)
+def test_transfer_rules_of_a_station_apply_to_its_stops(rules, minutes):
+    feed = _changing_feed()
+    stops = feed["stops"].assign(parent_station=None)
+    stops.loc[stops["stop_id"].isin(["B", "B2"]), "parent_station"] = "ST"
+    station = stops.loc[stops["stop_id"].eq("B")].assign(stop_id="ST", parent_station=None)
+    feed["stops"] = pd.concat([stops, station.assign(location_type=1)], ignore_index=True)
+    feed["transfers"] = pd.DataFrame(rules)
+    matrix = ga.timetable_travel_time_matrix(
+        _timetable(feed), None, None, _places("A"), _places("C"), window=1, board_slack=0
+    ).set_index(["origin", "destination"])
+    assert matrix.loc[("A", "C"), "time"] == pytest.approx(minutes)
+
+
+def test_a_listed_transfer_without_a_walk_is_left_out():
+    feed = _changing_feed({"transfer_type": [2], "min_transfer_time": [60]})
+    # Z, 5 km from any street, has a train to C at 08:06: a minute from B on paper
+    far = gpd.GeoSeries([Point(X0 + 2050, Y0 + 5000)], crs=CRS).to_crs(4326).iloc[0]
+    feed["stops"] = pd.concat(
+        [feed["stops"], pd.DataFrame({"stop_id": ["Z"], "stop_lat": [far.y], "stop_lon": [far.x]})],
+        ignore_index=True,
+    )
+    feed["trips"] = pd.concat(
+        [feed["trips"], feed["trips"].iloc[[0]].assign(trip_id="ZC", route_id="R2")],
+        ignore_index=True,
+    )
+    feed["stop_times"] = pd.concat(
+        [
+            feed["stop_times"],
+            pd.DataFrame(
+                {
+                    "trip_id": "ZC",
+                    "stop_id": ["Z", "C"],
+                    "stop_sequence": [1, 2],
+                    "arrival_time": ["08:06:00", "08:08:00"],
+                    "departure_time": ["08:06:00", "08:08:00"],
+                }
+            ),
+        ],
+        ignore_index=True,
+    )
+    feed["transfers"] = pd.DataFrame(
+        {
+            "from_stop_id": ["B"],
+            "to_stop_id": ["Z"],
+            "transfer_type": [2],
+            "min_transfer_time": [60],
+        }
+    )
+    matrix = ga.timetable_travel_time_matrix(
+        _timetable(feed), None, None, _places("A"), _places("C"), window=1, board_slack=0
+    ).set_index(["origin", "destination"])
+    assert matrix.loc[("A", "C"), "time"] == pytest.approx(10)  # by B2, not by Z
 
 
 def test_wheelchair_users_skip_the_stops_they_cannot_use():

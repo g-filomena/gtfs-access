@@ -2,7 +2,8 @@ name: notebooks
 
 # The notebooks download their data and take minutes each, so they run once a month and on
 # demand rather than on every push. London's needs the National Rail timetable, through a
-# TRANSITLAND_API_KEY secret; without it, it is left out.
+# TRANSITLAND_API_KEY secret; without it, it is left out. Liverpool's takes it too, when
+# there is one, and otherwise runs on the buses alone.
 
 on:
   workflow_dispatch:
@@ -36,7 +37,7 @@ jobs:
           from nbclient import NotebookClient
 
           folder = Path("docs/notebooks")
-          names = ["supply", "ptal", "multiplex"]
+          names = ["supply", "ptal", "multiplex", "liverpool"]
           if os.environ.get("TRANSITLAND_API_KEY"):
               names.append("london_validation")
           for name in names:
