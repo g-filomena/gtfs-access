@@ -118,7 +118,8 @@
   ridden backwards. `network_distances`, `travel_times` and `isochrone_grid` follow the
   direction (`to_origins=True` gives the times to the origins); `multiplex_to_graph` builds a
   directed graph, and `multiplex_centrality` measures directed betweenness and, as NetworkX,
-  closeness on the times to each node, with igraph and NetworkX in agreement.
+  closeness on the times to each node, with igraph and NetworkX in agreement (approximate
+  betweenness too, as each version of NetworkX scales it).
 - Changed: the default walking speed of `build_multiplex` is 4.8 km/h, as in PTAL (it was
   4 km/h). In the multiplex notebook, the mean time from the Duomo over central Milan is
   19.4 minutes with public transport and 34.0 on foot (20.6 and 40.8 before); without the

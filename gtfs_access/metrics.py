@@ -12,6 +12,8 @@ import pandas as pd
 
 from .network import _present
 
+_NETWORKX_VERSION = tuple(int(part) for part in nx.__version__.split(".")[:2])
+
 
 def multiplex_to_graph(
     nodes_gdf: gpd.GeoDataFrame,
@@ -138,6 +140,10 @@ def _igraph_centrality(
             values = np.zeros(n)
         elif sampled is None:
             values = counts / ((n - 1) * (n - 2))
+        elif _NETWORKX_VERSION < (3, 5):
+            # NetworkX before 3.5 scales every node by n / k (Python 3.10 has 3.4 at most)
+            k = len(sampled)
+            values = counts * n / (k * (n - 1) * (n - 2))
         else:
             # A sampled source cannot lie on its own paths: NetworkX rescales it on k - 1 sources.
             k = len(sampled)
