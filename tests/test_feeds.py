@@ -1,0 +1,89 @@
+import pandas as pd
+import pytest
+from shapely.geometry import box
+
+import gtfs_access as ga
+import gtfs_access.sources as gs
+from gtfs_access.cli import main
+
+CATALOG = pd.DataFrame(
+    {
+        "mdb_source_id": ["1", "2", "3", "4", "5", "6"],
+        "data_type": ["gtfs", "gtfs", "gtfs", "gtfs", "gbfs", "gtfs"],
+        "location.country_code": ["FR", "FR", "FR", "FR", "FR", "IT"],
+        "location.subdivision_name": ["Auvergne-Rhône-Alpes"] * 5 + ["Lombardia"],
+        "location.municipality": ["Grenoble", None, "Grenoble", "Grenoble", "Grenoble", "Milan"],
+        "provider": ["Mobilités M", "SNCF", "Old TAG", "Unofficial", "Bikes", "ATM"],
+        "is_official": ["True", "True", "True", None, "True", "True"],
+        "name": [None, "TER", None, None, None, None],
+        "urls.direct_download": ["https://example.org/sem.zip"] * 6,
+        "urls.authentication_type": ["0", "0", "0", "2", "0", "0"],
+        "urls.latest": [f"https://mirror.example.org/{i}.zip" for i in range(1, 7)],
+        "urls.license": ["https://example.org/licence", None, None, None, None, None],
+        "location.bounding_box.minimum_latitude": [45.0, 42.0, 45.0, 45.1, 45.1, 45.3],
+        "location.bounding_box.maximum_latitude": [45.4, 51.0, 45.4, 45.2, 45.2, 45.6],
+        "location.bounding_box.minimum_longitude": [5.5, -4.0, 5.5, 5.6, 5.6, 9.0],
+        "location.bounding_box.maximum_longitude": [6.0, 8.0, 6.0, 5.8, 5.8, 9.4],
+        "status": [None, "active", "deprecated", None, None, None],
+        "redirect.id": [None, None, "1", None, None, None],
+    }
+)
+
+
+@pytest.fixture
+def catalog(tmp_path):
+    CATALOG.to_csv(tmp_path / gs.MOBILITY_DATABASE_CATALOG.filename, index=False)
+    return tmp_path
+
+
+def test_find_feeds_by_point_bbox_and_area(catalog):
+    grenoble = (45.19, 5.72)
+    found = ga.find_feeds(point=grenoble, folder=catalog)
+    # local first, then national; deprecated and GBFS left out
+    assert found["feed"].tolist() == ["mdb-4", "mdb-1", "mdb-2"]
+    assert found.loc[1, "licence_url"] == "https://example.org/licence"
+    assert found.loc[1, "latest"] == "https://mirror.example.org/1.zip"
+    assert ga.find_feeds(bbox=(9.1, 45.4, 9.2, 45.5), folder=catalog)["feed"].tolist() == ["mdb-6"]
+    area = box(5.7, 45.15, 5.75, 45.25)
+    assert ga.find_feeds(area, folder=catalog)["feed"].tolist() == ["mdb-4", "mdb-1", "mdb-2"]
+    assert ga.find_feeds(point=grenoble, country="it", folder=catalog).empty
+    every = ga.find_feeds(point=grenoble, include_inactive=True, folder=catalog)
+    old = every.loc[every["feed"].eq("mdb-3")].iloc[0]
+    assert old["status"] == "deprecated" and old["replaced_by"] == "mdb-1"
+    with pytest.raises(ValueError, match="one of"):
+        ga.find_feeds(area, point=grenoble, folder=catalog)
+
+
+def test_fetch_a_mobility_database_feed(catalog, monkeypatch):
+    asked = []
+
+    def download(url, path, attempts=3):
+        asked.append(url)
+        path.write_bytes(b"PK")
+
+    monkeypatch.setattr(gs, "_download", download)
+    path = ga.fetch("mdb-1", catalog)
+    assert path.name == "mdb-1.zip" and asked == ["https://mirror.example.org/1.zip"]
+    record = (catalog / "mdb-1.zip.source.json").read_text(encoding="utf-8")
+    assert "Mobilités M" in record and "https://example.org/licence" in record
+    source = ga.mobility_database_source(2, mirror=False, folder=catalog)
+    assert source.download_url() == "https://example.org/sem.zip"
+    assert "not in the catalog" in source.licence
+    with pytest.raises(ValueError, match="needs a key"):
+        ga.mobility_database_source("mdb-4", mirror=False, folder=catalog)
+    with pytest.raises(KeyError, match="mdb-99"):
+        ga.mobility_database_source("mdb-99", folder=catalog)
+
+
+def test_transitland_feed_needs_a_key(tmp_path, monkeypatch):
+    monkeypatch.delenv("TRANSITLAND_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="TRANSITLAND_API_KEY"):
+        ga.fetch("f-u0h0-tag", tmp_path)
+    with pytest.raises(KeyError, match="mdb-<id>"):
+        ga.fetch("nowhere", tmp_path)
+
+
+def test_cli_feeds(catalog, capsys):
+    main(["--folder", str(catalog), "feeds", "--point", "45.19", "5.72"])
+    out = capsys.readouterr().out
+    assert "mdb-1" in out and "mdb-6" not in out

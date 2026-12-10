@@ -85,6 +85,12 @@
 
 ### Feeds
 
+- New: `find_feeds` searches the Mobility Database (MobilityData's catalog of about 2,600
+  GTFS feeds, CC0, no account needed) for the feeds that cover an area, a point or a box,
+  local feeds first; `fetch` downloads one by its id (`fetch("mdb-1055")`, MobilityData's
+  copy of the latest version), or a Transitland feed by its Onestop ID (`fetch("f-u0h0-tag")`,
+  with `TRANSITLAND_API_KEY`). `mobility_database_source` and `transitland_source` give
+  them as sources; on the command line, `gtfs-access feeds --place` and `fetch mdb-<id>`.
 - New sources: `grenoble_m_reso` (the trams and buses of Grenoble, with the step-free
   access of stops and vehicles) and `sncf_france` (every TGV, Intercités and TER train).
 - New: `frequencies.txt` is read. Its trips run every few minutes between two times and

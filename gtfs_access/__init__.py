@@ -61,13 +61,17 @@ from .plot import (
 from .ptal import PTAL_AM_PEAK, PTAL_BANDS, PTALParams, compute_ptal, ptal_band
 from .sources import (
     BODS_REGIONS,
+    MOBILITY_DATABASE_CATALOG,
     OSM_ATTRIBUTION,
     SOURCES,
     DataSource,
     bods_source,
     data_dir,
     fetch,
+    find_feeds,
+    mobility_database_source,
     sources_table,
+    transitland_source,
 )
 from .supply import TransitSupply, build_route_stop_graph, service_profile, service_span
 from .timetable import (
@@ -115,6 +119,10 @@ __all__ = [
     "expand_frequencies",
     "feed_to_gdfs",
     "fetch",
+    "find_feeds",
+    "mobility_database_source",
+    "transitland_source",
+    "MOBILITY_DATABASE_CATALOG",
     "fill_grid_from_nearest",
     "filter_stop_times_by_window",
     "filter_trips_by_services",

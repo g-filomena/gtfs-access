@@ -52,7 +52,21 @@ time. `sources_table()` lists them all:
 | `tfl_ptal_2015` | TfL's PTAL, every 100 m over London | OGL v2 |
 
 `uk_rail` needs a free API key from [Transitland](https://www.transit.land), in the
-`TRANSITLAND_API_KEY` environment variable; the others need no account. `walk_network`,
+`TRANSITLAND_API_KEY` environment variable; the others need no account.
+
+For other places, `find_feeds` searches the catalog of the
+[Mobility Database](https://mobilitydatabase.org) (about 2,600 GTFS feeds, no account
+needed) for the feeds that cover an area, and `fetch` downloads one by its id; a
+Transitland feed downloads by its Onestop ID, with the API key. Each feed keeps its own
+licence (`licence_url`): check it before publishing results.
+
+```python
+feeds = ga.find_feeds(point=(45.19, 5.72), country="FR")  # Grenoble
+path = ga.fetch(feeds.loc[0, "feed"])                     # mdb-1055: M réso's trams and buses
+```
+
+The catalog is only as good as its entries: some feeds have no bounding box and are not
+found by area (Milan's ATM, for instance), and some are out of date. `walk_network`,
 `osm_boundary` and `osm_stations` get the rest from OpenStreetMap (ODbL).
 
 Feeds cover a few weeks or months at a time, so a fixed date falls outside them sooner or
@@ -239,6 +253,8 @@ ga.gini(access["within_20"], weights=cells["population"])
 
 ```bash
 gtfs-access sources                       # the open data sources and their licences
+gtfs-access feeds --place "Grenoble, France" --country FR  # GTFS feeds that cover a place
+gtfs-access fetch mdb-1055                 # a feed of the Mobility Database, by its id
 gtfs-access validate milano_atm           # a source key, or a GTFS zip or folder
 gtfs-access profile feed.zip --span       # first and last trip of each route
 gtfs-access ptal --place "Milano, Lombardia, Italia" --feeds milano_atm lombardia_trenord     --out ptal.gpkg --map ptal.png        # needs the [osm] extra

@@ -17,10 +17,18 @@ Open feeds, with their publisher and licence
 recording where it came from and under which licence. The National Rail GTFS (``uk_rail``)
 needs a free Transitland API key in the ``TRANSITLAND_API_KEY`` environment variable.
 
+Feeds elsewhere: ``find_feeds`` searches the catalog of the Mobility Database
+(``MOBILITY_DATABASE_CATALOG``, no account needed) for the feeds that cover an area, and
+``fetch`` downloads one by its id (``fetch("mdb-1055")``), or a Transitland feed by its
+Onestop ID (``fetch("f-u0h0-tag")``, with the API key).
+
 .. autosummary::
    :toctree: api/
 
    fetch
+   find_feeds
+   mobility_database_source
+   transitland_source
    sources_table
    data_dir
    bods_source

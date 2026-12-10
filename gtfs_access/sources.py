@@ -258,6 +258,205 @@ SOURCES: dict[str, DataSource] = {
 }
 
 
+CC0 = ("Creative Commons CC0 1.0", "https://creativecommons.org/publicdomain/zero/1.0/")
+
+MOBILITY_DATABASE_CATALOG = DataSource(
+    key="mobility_database_catalog",
+    title="The Mobility Database catalog of transit feeds",
+    publisher="MobilityData",
+    page="https://mobilitydatabase.org/",
+    licence=CC0[0],
+    licence_url=CC0[1],
+    attribution="Feed catalog: the Mobility Database, MobilityData (CC0 1.0).",
+    filename="mobility_database_catalog.csv",
+    url="https://share.mobilitydata.org/catalogs-csv",
+    coverage="The GTFS feeds of the world that MobilityData lists: their producers' URLs, a "
+    "copy of the latest version kept by MobilityData, their licence and bounding box",
+)
+"""The catalog that ``find_feeds`` searches; each feed in it has a licence of its own."""
+
+SOURCES[MOBILITY_DATABASE_CATALOG.key] = MOBILITY_DATABASE_CATALOG
+
+_CATALOG_COLUMNS = {
+    "mdb_source_id": "feed",
+    "provider": "provider",
+    "name": "name",
+    "location.country_code": "country",
+    "location.subdivision_name": "subdivision",
+    "location.municipality": "municipality",
+    "status": "status",
+    "is_official": "official",
+    "urls.direct_download": "url",
+    "urls.latest": "latest",
+    "urls.license": "licence_url",
+    "urls.authentication_type": "authentication",
+    "redirect.id": "replaced_by",
+    "location.bounding_box.minimum_longitude": "west",
+    "location.bounding_box.minimum_latitude": "south",
+    "location.bounding_box.maximum_longitude": "east",
+    "location.bounding_box.maximum_latitude": "north",
+}
+
+
+def _catalog(folder=None, max_age_days: float = 7) -> pd.DataFrame:
+    """The GTFS feeds of the Mobility Database catalog, one row each."""
+    path = fetch(MOBILITY_DATABASE_CATALOG, folder, max_age_days=max_age_days)
+    table = pd.read_csv(path, dtype=str)
+    table = table.loc[table["data_type"].eq("gtfs")]
+    table = table[[column for column in _CATALOG_COLUMNS if column in table]].rename(
+        columns=_CATALOG_COLUMNS
+    )
+    table["feed"] = "mdb-" + table["feed"].astype(str)
+    table["official"] = table["official"].eq("True")
+    table["status"] = table["status"].fillna("active")
+    table["replaced_by"] = ("mdb-" + table["replaced_by"].str.split(",").str[0].str.strip()).where(
+        table["replaced_by"].notna()
+    )
+    for column in ("west", "south", "east", "north"):
+        table[column] = pd.to_numeric(table[column], errors="coerce")
+    return table.reset_index(drop=True)
+
+
+def find_feeds(
+    area=None,
+    *,
+    point: tuple[float, float] | None = None,
+    bbox: tuple[float, float, float, float] | None = None,
+    country: str | None = None,
+    include_inactive: bool = False,
+    folder: str | os.PathLike | None = None,
+    max_age_days: float = 7,
+) -> pd.DataFrame:
+    """The GTFS feeds of the Mobility Database that cover an area, to ``fetch`` by their id.
+
+    The area is ``area`` (a GeoDataFrame, a GeoSeries or a Shapely geometry in EPSG:4326),
+    ``point`` (lat, lon) or ``bbox`` (west, south, east, north, in degrees); without any,
+    every feed. A feed covers it when the bounding box of its stops overlaps it; the feeds
+    whose box the catalog does not know are left out then. ``country`` (ISO code, ``"FR"``)
+    keeps the feeds of one country: international lines give some feeds boxes as wide as a
+    continent. The catalog of MobilityData
+    (``MOBILITY_DATABASE_CATALOG``, CC0) is downloaded once and again after ``max_age_days``.
+
+    Returns one row per feed: ``feed`` (its id, such as ``mdb-1055``: ``fetch("mdb-1055")``
+    downloads it), ``provider``, ``name``, ``country``, ``subdivision``, ``municipality``,
+    ``status``, ``official`` (published by the agency itself), ``url`` (the producer's),
+    ``latest`` (MobilityData's copy), ``licence_url``, ``replaced_by`` and the bounding box.
+    The smallest boxes come first, the local feeds before the national ones, and the
+    official among equals. Feeds deprecated (replaced by another, in ``replaced_by``) or inactive are
+    left out, unless ``include_inactive``. Each feed has a licence of its own: check it
+    before publishing what you make with it.
+    """
+    table = _catalog(folder, max_age_days)
+    if country is not None:
+        table = table.loc[table["country"].str.upper().eq(country.upper())]
+    if not include_inactive:
+        table = table.loc[table["status"].isin(["active", "development"])]
+    if sum(value is not None for value in (area, point, bbox)) > 1:
+        raise ValueError("give one of area, point and bbox")
+    if point is not None:
+        lat, lon = point
+        bbox = (lon, lat, lon, lat)
+    elif area is not None:
+        import geopandas as gpd
+        from shapely.geometry.base import BaseGeometry
+
+        if isinstance(area, BaseGeometry):
+            area = gpd.GeoSeries([area], crs=4326)
+        bbox = tuple(area.to_crs(4326).total_bounds)
+    if bbox is not None:
+        west, south, east, north = bbox
+        known = table[["west", "south", "east", "north"]].notna().all(axis=1)
+        table = table.loc[
+            known
+            & (table["west"] <= east)
+            & (table["east"] >= west)
+            & (table["south"] <= north)
+            & (table["north"] >= south)
+        ]
+    size = (table["east"] - table["west"]) * (table["north"] - table["south"])
+    order = table.assign(_size=size.fillna(float("inf"))).sort_values(
+        ["_size", "official"], ascending=[True, False]
+    )
+    return order.drop(columns=["_size", "authentication"], errors="ignore").reset_index(drop=True)
+
+
+def mobility_database_source(
+    feed: str | int, *, mirror: bool = True, folder: str | os.PathLike | None = None
+) -> DataSource:
+    """A feed of the Mobility Database as a source to ``fetch``, by its id (``mdb-1055``).
+
+    With ``mirror`` (the default) the file is MobilityData's copy of the latest version,
+    which needs no key even when the producer's URL does; otherwise the producer's URL.
+    The licence is the feed's own, at ``licence_url`` when the catalog knows it.
+    """
+    feed = str(feed)
+    feed = feed if feed.startswith("mdb-") else f"mdb-{feed}"
+    table = _catalog(folder)
+    rows = table.loc[table["feed"].eq(feed)]
+    if rows.empty:
+        raise KeyError(f"{feed} is not a GTFS feed of the Mobility Database")
+    row = rows.iloc[0]
+    if not mirror and str(row["authentication"]) in ("1", "2"):
+        raise ValueError(f"{feed}: the producer's URL needs a key; use the mirror")
+    licence_url = row["licence_url"] if isinstance(row["licence_url"], str) else ""
+    place = ", ".join(
+        str(value)
+        for value in (row["municipality"], row["subdivision"], row["country"])
+        if isinstance(value, str)
+    )
+    name = f" ({row['name']})" if isinstance(row["name"], str) else ""
+    return DataSource(
+        key=feed,
+        title=f"{row['provider']}{name}, GTFS",
+        publisher=f"{row['provider']}, through the Mobility Database",
+        page=f"https://mobilitydatabase.org/feeds/gtfs/{feed}",
+        licence="The feed's own licence" + ("" if licence_url else ": not in the catalog"),
+        licence_url=licence_url,
+        attribution=f"{row['provider']}, GTFS timetables (feed {feed} of the Mobility Database).",
+        filename=f"{feed}.zip",
+        url=row["latest"] if mirror else row["url"],
+        coverage=place,
+    )
+
+
+def transitland_source(onestop_id: str) -> DataSource:
+    """A feed of Transitland as a source to ``fetch``, by its Onestop ID (``f-u0h0-tag``).
+
+    Downloads the latest version Transitland keeps, which needs a free API key in
+    ``TRANSITLAND_API_KEY``. The licence is the feed's own, on its Transitland page.
+    """
+    return DataSource(
+        key=onestop_id,
+        title=f"Transitland feed {onestop_id}, GTFS",
+        publisher="Through Transitland (Interline Technologies)",
+        page=f"https://www.transit.land/feeds/{onestop_id}",
+        licence="The feed's own licence",
+        licence_url=f"https://www.transit.land/feeds/{onestop_id}",
+        attribution=f"GTFS timetables of {onestop_id}, through Transitland.",
+        filename=f"transitland_{onestop_id.replace('~', '_')}.zip",
+        url=f"https://transit.land/api/v2/rest/feeds/{onestop_id}/download_latest_feed_version",
+        coverage="",
+        key_env="TRANSITLAND_API_KEY",
+        key_param="apikey",
+        key_help="Sign in at https://www.transit.land, create an API key (the free plan is "
+        "enough) and set it in the TRANSITLAND_API_KEY environment variable.",
+    )
+
+
+def _known_source(key: str, folder=None) -> DataSource:
+    """A source by its key: of ``SOURCES``, a Mobility Database id or a Transitland one."""
+    if key in SOURCES:
+        return SOURCES[key]
+    if key.startswith("mdb-"):
+        return mobility_database_source(key, folder=folder)
+    if key.startswith("f-"):
+        return transitland_source(key)
+    raise KeyError(
+        f"unknown source {key!r}: a key of SOURCES ({', '.join(SOURCES)}), a Mobility "
+        "Database feed (mdb-<id>, see find_feeds) or a Transitland one (f-<onestop id>)"
+    )
+
+
 def data_dir(folder: str | os.PathLike | None = None) -> Path:
     """The folder for downloads: ``folder``, else ``$GTFS_ACCESS_DATA``, else ``./data``."""
     path = Path(folder or os.environ.get("GTFS_ACCESS_DATA") or "data")
@@ -303,6 +502,10 @@ def fetch(
 ) -> Path:
     """Download a source into ``folder`` (see ``data_dir``) and return the file's path.
 
+    ``source`` is a ``DataSource``, a key of ``SOURCES``, the id of a feed of the Mobility
+    Database (``mdb-1055``, see ``find_feeds``) or the Onestop ID of a Transitland feed
+    (``f-u0h0-tag``, with a ``TRANSITLAND_API_KEY``).
+
     A file already there is reused, unless ``refresh`` is true or it is older than
     ``max_age_days``. Next to the file goes ``<file>.source.json``, with the URL, the
     publisher, the licence, the attribution and the download time. A download that fails
@@ -310,10 +513,7 @@ def fetch(
     all, waiting longer each time; the file is replaced only once a download completes.
     """
     if isinstance(source, str):
-        try:
-            source = SOURCES[source]
-        except KeyError:
-            raise KeyError(f"unknown source {source!r}; known: {', '.join(SOURCES)}") from None
+        source = _known_source(source, folder)
     path = data_dir(folder) / source.filename
     if path.exists() and not refresh:
         age_days = (dt.datetime.now().timestamp() - path.stat().st_mtime) / 86400
@@ -346,10 +546,10 @@ def write_record(source: DataSource, path: Path, url: str) -> Path:
 
 
 def sources_table(keys: list[str | DataSource] | None = None) -> pd.DataFrame:
-    """The sources (keys of ``SOURCES``, or sources of your own), with their publisher,
-    licence and attribution, as a table."""
+    """The sources (keys of ``SOURCES``, feed ids as ``fetch`` takes them, or sources of your
+    own), with their publisher, licence and attribution, as a table."""
     chosen = (
-        [key if isinstance(key, DataSource) else SOURCES[key] for key in keys]
+        [key if isinstance(key, DataSource) else _known_source(key) for key in keys]
         if keys is not None
         else list(SOURCES.values())
     )
