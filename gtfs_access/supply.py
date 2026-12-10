@@ -143,9 +143,9 @@ def build_route_stop_graph(
     stop_times = stop_times.sort_values(["trip_id", "stop_sequence"])
     following = stop_times.groupby("trip_id")[["stop_id", "arr"]].shift(-1)
     stop_times["next_stop"], stop_times["next_arr"] = following["stop_id"], following["arr"]
+    # the departure, or the arrival where the departure is blank (as _stop_time reads it)
     leaving = stop_times["next_stop"].notna() & _window_mask(
-        stop_times["departure_time"].where(stop_times["dep"].notna(), stop_times["arrival_time"]),
-        tuple(window),
+        _stop_time(stop_times, "departure_time"), tuple(window)
     )
     segments = stop_times.loc[leaving]
     key = ["route_id", "direction_id", "stop_id"]

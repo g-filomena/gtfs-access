@@ -159,25 +159,33 @@ def read_feed(
     keep_stop_times = None
     window = None
     seen: set[str] = set()  # the trips of the chunks read so far
-    blank_trips: set[str] = set()  # those with a blank time, kept whole
-    split_trips: set[str] = set()  # those whose rows before the first blank were dropped
+    in_pieces: set[str] = set()  # those found in more than one chunk
+    blank_trips: set[str] = set()  # those with a blank time
     if time_window:
         window = tuple(time_window)
         window_hours(window)  # validates it
 
         def keep_stop_times(chunk: pd.DataFrame) -> pd.Series:
-            # The trips with a blank time are kept whole, for the blanks to be interpolated
-            # between timed stops that can lie outside the window; the trips of
-            # frequencies.txt too, since their copies can fall in the window when the
-            # template does not.
+            # A trip with blank times whose timed stops span across the window is kept
+            # whole: its blanks are interpolated between timed stops that can lie outside
+            # the window. The others' blanks fall outside it, and are dropped. The trips of
+            # frequencies.txt are kept whole too, since their copies can fall in the window
+            # when the template does not.
             trips = chunk["trip_id"].astype(str)
             times = _stop_time(chunk, "arrival_time")
-            blank = times.isna() | times.astype(str).str.strip().eq("")
-            flagged = set(trips[blank]) - blank_trips
-            split_trips.update(flagged & seen)
-            blank_trips.update(flagged)
-            seen.update(trips.unique())
-            keep = _window_mask(times, window) | trips.isin(blank_trips)
+            minutes = gtfs_time_to_minutes(times)
+            here = set(trips.unique())
+            in_pieces.update(here & seen)
+            seen.update(here)
+            keep = _window_mask(times, window)
+            blank = minutes.isna().to_numpy()
+            if blank.any():
+                with_blank = trips[blank].unique()
+                blank_trips.update(with_blank)
+                rows = trips.isin(with_blank)
+                span = minutes[rows].groupby(trips[rows]).agg(["min", "max"]).dropna()
+                across = _spans_cross(span["min"].to_numpy(), span["max"].to_numpy(), window)
+                keep |= trips.isin(span.index[across])
             if templates:
                 keep |= trips.isin(templates)
             return keep
@@ -190,11 +198,20 @@ def read_feed(
         else pd.DataFrame()
         for table in GTFS_TABLES
     }
-    if split_trips:  # a trip across two chunks, with its first blank in the second: again
+    split_trips = in_pieces & blank_trips
+    if split_trips:  # a trip with blanks across two chunks, its span unknown: read it again
         stop_times = feed["stop_times"]
         whole = _read_table(
             source, "stop_times", lambda chunk: chunk["trip_id"].astype(str).isin(split_trips)
         )
+        times = _stop_time(whole, "arrival_time")
+        trips = whole["trip_id"].astype(str)
+        span = gtfs_time_to_minutes(times).groupby(trips).agg(["min", "max"]).dropna()
+        across = span.index[_spans_cross(span["min"].to_numpy(), span["max"].to_numpy(), window)]
+        keep = trips.isin(across) | _window_mask(times, window)
+        if templates:
+            keep |= trips.isin(templates)
+        whole = whole.loc[keep]
         feed["stop_times"] = pd.concat(
             [stop_times.loc[~stop_times["trip_id"].astype(str).isin(split_trips)], whole],
             ignore_index=True,
@@ -419,6 +436,21 @@ def _stop_time(stop_times: pd.DataFrame, column: str) -> pd.Series:
     if other in stop_times:
         times = times.where(times.notna() & times.astype(str).str.strip().ne(""), stop_times[other])
     return times
+
+
+def _spans_cross(first: np.ndarray, last: np.ndarray, time_window: TimeWindow) -> np.ndarray:
+    """Whether each span of minutes, ``first`` to ``last``, meets the window (any day)."""
+    start, end = (gtfs_time_to_minutes(value) % (24 * 60) for value in time_window)
+
+    def inside(minutes):
+        minutes = minutes % (24 * 60)
+        if end <= start:
+            return (minutes >= start) | (minutes < end)
+        return (minutes >= start) & (minutes < end)
+
+    # it meets the window when either end is in it, or the window starts within it
+    starts_within = start + 24 * 60 * np.ceil((first - start) / (24 * 60)) <= last
+    return inside(first) | inside(last) | starts_within
 
 
 def _window_mask(times: pd.Series, time_window: TimeWindow) -> pd.Series:
@@ -1107,6 +1139,9 @@ def _stops_along_routes(
     out = []
     for position, key in enumerate(route_keys.astype(str).itertuples(index=False, name=None)):
         line = routes.geometry.iloc[position]
+        if line is None or line.geom_type != "LineString":
+            out.append([])  # left out when the routes are split, as before
+            continue
         candidates = stops.loc[stop_groups.get(key, [])]
         near = candidates.loc[candidates.geometry.distance(line) <= max_distance]
         pattern = patterns.iloc[position] if patterns is not None else None

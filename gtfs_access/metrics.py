@@ -10,6 +10,8 @@ import networkx as nx
 import numpy as np
 import pandas as pd
 
+from .network import _present
+
 
 def multiplex_to_graph(
     nodes_gdf: gpd.GeoDataFrame,
@@ -81,12 +83,6 @@ def multiplex_to_graph(
         for record in edges.to_dict("records")
     )
     return graph
-
-
-def _present(value) -> bool:
-    if isinstance(value, (list, tuple, dict)):
-        return True
-    return not pd.isna(value)
 
 
 def _resolve_backend(backend: str) -> str:
@@ -371,6 +367,12 @@ def resilience_by_edge_group(
     sample_from = None
     if sample_layer is not None and "layer" in nodes_gdf.columns:
         sample_from = nodes_gdf.loc[nodes_gdf["layer"].eq(sample_layer), node_id].tolist()
+        if not sample_from:
+            layers = sorted(map(str, nodes_gdf["layer"].dropna().unique()))
+            raise ValueError(
+                f"no nodes in layer {sample_layer!r} to sample (layers: {layers}); "
+                "give sample_layer, or None for every node"
+            )
 
     ignore = set(ignore_groups or [])
     baseline_graph = multiplex_to_graph(nodes_gdf, edges_gdf, node_id=node_id, weight=weight)

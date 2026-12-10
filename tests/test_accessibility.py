@@ -242,6 +242,12 @@ def test_matrix_on_a_plain_walking_network():
     )
     assert bare.equals(matrix)
     origin = gpd.GeoDataFrame(geometry=[Point(0, 0)], crs=CRS)
+    # one-way streets (for cars, as OSMnx keeps them) are walked both ways
+    one_way = edges.assign(oneway=True)
+    back = ga.travel_time_matrix(nodes, one_way, places, places, node_id="nodeID", layer=None)
+    assert back.equals(matrix)
+    from_node = ga.travel_times(nodes, one_way.assign(time_wt=1.25), [4], node_id="nodeID")
+    assert from_node.set_index("nodeID")["time"].tolist() == pytest.approx([5, 3.75, 2.5, 1.25, 0])
     walk = ga.travel_times(
         nodes, edges.drop(columns=["u", "v"]), origin, node_id="nodeID", layer=None
     )

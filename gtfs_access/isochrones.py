@@ -10,7 +10,7 @@ import pandas as pd
 from shapely.geometry.base import BaseGeometry
 
 from .grid import assign_values_to_grid_cells, create_hex_grid, create_square_grid
-from .network import _snap, _street_ends, _walkable, network_distances
+from .network import _snap, _street_ends, _two_way_on_foot, _walkable, network_distances
 
 
 def _sources(
@@ -38,7 +38,7 @@ def _sources(
     missing = set(ids) - set(nodes_gdf[node_id])
     if missing:
         raise KeyError(f"origins not in nodes_gdf: {sorted(missing)[:5]}")
-    return edges_gdf, pd.DataFrame({"node": ids, "snap": 0.0})
+    return _two_way_on_foot(edges_gdf, layer), pd.DataFrame({"node": ids, "snap": 0.0})
 
 
 def travel_times(

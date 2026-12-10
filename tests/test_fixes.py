@@ -162,6 +162,13 @@ def test_circular_route_keeps_its_last_segment():
     assert list(zip(segments["from_stop"], segments["to_stop"], strict=True))[-1] == ("D", "A")
     assert segments["length"].sum() == pytest.approx(4000)
     assert segments["time"].sum() == pytest.approx(40)
+    # a route in pieces (clipped to an area) is left out, not an error
+    from shapely.geometry import MultiLineString
+
+    pieces = MultiLineString([[(0, 0), (1000, 0)], [(1000, 1000), (0, 1000)]])
+    both = pd.concat([routes, routes.assign(route_id="P", geometry=[pieces])], ignore_index=True)
+    stops = pd.concat([stops, stops.assign(route_id="P")], ignore_index=True)
+    assert ga.split_routes_at_stops(both, stops)["route_id"].unique().tolist() == ["C"]
 
 
 def _one_way_bus():
@@ -218,6 +225,11 @@ def test_resilience_samples_the_walking_layer():
     assert (
         table["mean_shortest_path_cost"].iloc[0] > table["baseline_mean_shortest_path_cost"].iloc[0]
     )
+    # a walking layer of another name: an error, not a table of NaN
+    walk = nodes.assign(layer=nodes["layer"].replace("ped", "walk"))
+    with pytest.raises(ValueError, match="no nodes in layer 'ped'"):
+        ga.mode_resilience(walk, edges, sample_size=None)
+    assert len(ga.mode_resilience(walk, edges, sample_size=None, sample_layer="walk"))
 
 
 def test_rides_without_time_take_their_layer_speed():
@@ -267,6 +279,12 @@ def test_route_stop_graph_counts_a_vehicle_that_waits_into_the_window(tmp_path):
     )
     assert len(supply.rides) == 1  # it arrives at A before 08:15 and leaves after
     assert supply.rides["time"].iloc[0] == pytest.approx(4)
+    # a departure left blank: the vehicle leaves at its arrival
+    blank = _feed(tmp_path / "blank_dep", "T,08:20:00,,A,1\nT,08:24:00,08:24:00,B,2\n")
+    rides = ga.build_route_stop_graph(
+        blank, CRS, date=dt.date(2026, 12, 9), window=("08:15:00", "09:15:00")
+    ).rides
+    assert len(rides) == 1 and rides["time"].iloc[0] == pytest.approx(4)
     # a window of 23 hours across midnight reads the whole day
     day = ga.build_route_stop_graph(
         path, CRS, date=dt.date(2026, 12, 9), window=("06:00:00", "05:00:00")
@@ -414,3 +432,35 @@ def test_osm_features_with_no_match_are_empty_soon(monkeypatch, tmp_path):
     answers[:] = [nothing]
     with pytest.raises(Insufficient):  # at least one attempt, whatever attempts says
         osm._with_retries(fake, lambda: features_from_polygon(None, None), attempts=0)
+
+
+@pytest.mark.parametrize("chunk_rows", [1_000_000, 1])
+def test_blank_times_far_from_the_window_are_not_read(tmp_path, monkeypatch, chunk_rows):
+    monkeypatch.setattr(ga.gtfs, "_CHUNK_ROWS", chunk_rows)
+    read = {}
+    coerce = ga.gtfs._coerce_types
+
+    def spy(feed):
+        read["trips"] = sorted(feed["stop_times"]["trip_id"].astype(str).unique())
+        return coerce(feed)
+
+    monkeypatch.setattr(ga.gtfs, "_coerce_types", spy)
+    rows = {
+        "EARLY": ["06:00:00", "", "06:20:00"],  # its blanks at 06:10: not wanted
+        "ACROSS": ["07:50:00", "", "08:10:00"],  # its blank at 08:00: in the window
+        "NIGHT": ["23:50:00", "", "24:30:00"],  # 00:10, in a window just after midnight
+    }
+    stop_times = "".join(
+        f"{trip},{time},{time},{stop},{i + 1}\n"
+        for trip, times in rows.items()
+        for i, (stop, time) in enumerate(zip("ABC", times, strict=True))
+    )
+    trips = "route_id,service_id,trip_id,direction_id\n" + "".join(
+        f"M,S,{trip},0\n" for trip in rows
+    )
+    path = _feed(tmp_path / "far", stop_times, {"trips.txt": trips})
+    feed = ga.read_feed(path, time_window=("08:00:00", "09:00:00"))
+    assert read["trips"] == ["ACROSS"]
+    assert feed["stop_times"]["arrival_time"].tolist() == ["08:00:00", "08:10:00"]
+    ga.read_feed(path, time_window=("00:00:00", "00:30:00"))
+    assert read["trips"] == ["NIGHT"]
