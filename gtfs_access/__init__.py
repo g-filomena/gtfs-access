@@ -48,7 +48,7 @@ from .metrics import (
 )
 from .modes import ROUTE_TYPE_MODES, basic_route_type, route_type_to_mode
 from .multiplex import add_waiting_times, build_multiplex
-from .network import assign_nearest_node, gdfs_to_multigraph, network_distances
+from .network import assign_nearest_node, gdfs_to_multigraph, network_distances, step_free
 from .osm import osm_boundary, osm_features, osm_stations, walk_network
 from .plot import (
     ISOCHRONE_LEVELS,
@@ -154,6 +154,7 @@ __all__ = [
     "multiplex_to_graph",
     "nearest_opportunity",
     "network_distances",
+    "step_free",
     "ons_output_areas",
     "ons_workplace_population",
     "osm_boundary",

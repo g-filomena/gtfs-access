@@ -155,6 +155,7 @@ Walking networks
 
    assign_nearest_node
    network_distances
+   step_free
    gdfs_to_multigraph
 
 Multiplex networks

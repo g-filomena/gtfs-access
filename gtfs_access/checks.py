@@ -61,7 +61,7 @@ def validate_feed(feed: Mapping[str, pd.DataFrame] | str | Path, *, today: dt.da
         for column in REQUIRED_COLUMNS[table]:
             if column not in frame:
                 add("error", table, f"no {column} column")
-    if any(severity == "error" and issue == "missing or empty" for severity, _, issue, _ in issues):
+    if issues:  # a table or a column the checks below need is missing: report that first
         return _table(issues)
 
     stops, routes, trips, stop_times = (

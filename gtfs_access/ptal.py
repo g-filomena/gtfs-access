@@ -183,7 +183,7 @@ def compute_ptal(
         How points and stops join the network: ``"street"`` (the nearest street, walked to
         and then along to either end, as :func:`travel_time_matrix`; not on the network's
         islands) or ``"node"`` (the nearest node, reached in a straight line, as before
-        0.7, and faster). Over London, against TfL's 2015 grid, ``"street"`` agrees
+        0.7). Over London, against TfL's 2015 grid, ``"street"`` agrees
         better: a correlation of 0.89 rather than 0.88, the same band at 56% of the points
         rather than 54%.
 

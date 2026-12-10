@@ -11,6 +11,8 @@ analysis taken from the timetables:
 - **Multiplex networks** of central Milan: isochrones with and without the metro, the time
   public transport saves, the schools each place reaches and how evenly, centrality and the
   effect of removing each mode;
+- **Jobs within reach: Liverpool**: the workplaces of the 2021 Census reached on the
+  timetable, by bus and train, how evenly among residents, and what the trains add;
 - **Validation: London**: ``compute_ptal`` against TfL's PTAL grid, with buses, the
   Underground and National Rail.
 
@@ -20,4 +22,5 @@ analysis taken from the timetables:
    PTAL <ptal.ipynb>
    Service supply and corridors <supply.ipynb>
    Multiplex networks <multiplex.ipynb>
+   Jobs within reach: Liverpool <liverpool.ipynb>
    Validation: London <london_validation.ipynb>

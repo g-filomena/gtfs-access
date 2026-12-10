@@ -122,6 +122,9 @@ def test_eurostat_population_reads_the_cells_of_the_area(tmp_path):
     # the empty cell and the one without data are left out
     assert sorted(out["population"]) == [5, 10, 20, 40]
     assert out.geometry.area.tolist() == pytest.approx([1e6] * 4)
+    # an area over part of the first and last columns: their cells too
+    part = gpd.GeoSeries([box(4_000_400, 2_500_100, 4_002_600, 2_501_900)], crs=3035)
+    assert sorted(ga.eurostat_population(part, folder=tmp_path)["population"]) == [5, 10, 20, 40]
 
 
 def test_istat_workplaces_join_the_2011_census_of_industry(tmp_path):

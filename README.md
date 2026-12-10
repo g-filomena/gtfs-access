@@ -113,8 +113,8 @@ GTFS route type, pass `PTALParams(...)`.
 
 Walk distances come from SciPy's Dijkstra, bounded by the longest walk. Points and stops
 are placed on their nearest street and walk along it (`snap="street"`; `snap="node"` takes
-the nearest node, as before 0.7, and is faster). All of Greater London (160,000 points,
-540,000 street nodes) takes about four minutes, one with `snap="node"`.
+the nearest node, as before 0.7). All of Greater London (160,000 points, 540,000 street
+nodes) takes under a minute.
 
 `validation/` compares the results with TfL's published PTAL grid, from the BODS and National
 Rail timetables. Over London, the access index has a correlation of 0.89 with TfL's. 56% of
@@ -213,7 +213,8 @@ matrix = ga.timetable_travel_time_matrix(
 `prepare_timetable` reads the feeds once, for a span of the day, and joins the stops to the
 streets; the matrix, journeys leg by leg (`timetable_itinerary`) and isochrones
 (`timetable_isochrone_grid`) then reuse it. It follows `transfers.txt`, and with
-`wheelchair=True` leaves out the stops and trips marked inaccessible.
+`wheelchair=True` leaves out the stops and trips marked inaccessible, and the steps
+(`step_free`).
 
 ```python
 timetable = ga.prepare_timetable(feeds, nodes, edges, start="07:00:00", end="20:00:00")
@@ -245,13 +246,21 @@ gtfs-access sources                       # the open data sources and their lice
 gtfs-access validate milano_atm           # a source key, or a GTFS zip or folder
 gtfs-access profile feed.zip --span       # first and last trip of each route
 gtfs-access ptal --place "Milano, Lombardia, Italia" --feeds milano_atm lombardia_trenord     --out ptal.gpkg --map ptal.png        # needs the [osm] extra
+gtfs-access access --place "Liverpool, UK" --feeds bods_north_west --osm amenity=school     --out schools.gpkg --map schools.png  # opportunities within reach, on the timetable
+gtfs-access isochrone --from 53.4075 -2.9776 --feeds bods_north_west --out lime_street.gpkg
+gtfs-access itinerary --from 53.3947 -3.0137 --to 53.4076 -2.9774 --feeds bods_north_west
 ```
+
+`access` takes destinations from a file (`--destinations`: GeoPackage, GeoJSON, or CSV with
+`lat` and `lon`, and `--opportunities` for a column of counts) or from OpenStreetMap
+(`--osm`); `--wheelchair` makes the journeys step-free.
 
 ## Documentation
 
 The [documentation](https://gtfs-access.readthedocs.io/en/latest/) has the API reference
 and a User Guide of notebooks that download their own data: PTAL, service supply and a
-multiplex network for Milan, and the validation against TfL's PTAL grid for London. To build
+multiplex network for Milan, the jobs within reach in Liverpool, and the validation against
+TfL's PTAL grid for London. To build
 the documentation locally, `pip install -e ".[docs]"` and `make html` in `docs/`.
 
 `examples/` builds the PTAL of the Liverpool City Region and its maps from open data:

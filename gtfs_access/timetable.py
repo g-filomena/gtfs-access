@@ -20,6 +20,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import tempfile
+import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,7 +44,7 @@ from .gtfs import (
     write_feed,
 )
 from .modes import route_type_to_mode
-from .network import _mainland, _point_keys, _snap, _walks
+from .network import _mainland, _point_keys, _snap, _walks, step_free
 
 _OFFSET = 1.0e5  # minutes: larger than any time of a day's timetable
 
@@ -115,7 +116,9 @@ def _read_timetable(feeds, date: dt.date, window: tuple[float, float], wheelchai
     are kept whole: cut at the window, each would follow a sequence of stops of its own,
     and RAPTOR scans each sequence (pattern) once per round. The trips of the day before
     count too, at their times past midnight (``25:10:00`` is 01:10 on ``date``): the night
-    buses of the evening before, a train that left before midnight. With ``wheelchair``,
+    buses of the evening before, a train that left before midnight. When ``window`` runs
+    past midnight, so do the trips of the day after, 24 hours later (its ``00:20:00`` is
+    ``24:20:00`` on ``date``). With ``wheelchair``,
     the trips and stops known not to be accessible are left out (``"strict"``: all but
     those known to be).
     """
@@ -127,7 +130,9 @@ def _read_timetable(feeds, date: dt.date, window: tuple[float, float], wheelchai
             minutes_to_gtfs_time((start - _MARGIN) % (24 * 60)),
             minutes_to_gtfs_time(end + _MARGIN),
         )
-    days = ((0, date), (1, date - dt.timedelta(days=1)))  # how many days before ``date``
+    days = [(0, date), (1, date - dt.timedelta(days=1))]  # how many days before ``date``
+    if end > 24 * 60:
+        days.append((-1, date + dt.timedelta(days=1)))
     stop_frames, time_frames, trip_frames, transfer_frames = [], [], [], []
     for number, feed in enumerate(feeds):
         if isinstance(feed, Mapping):
@@ -212,6 +217,14 @@ def _read_timetable(feeds, date: dt.date, window: tuple[float, float], wheelchai
             )
         )
         listed = feed.get("transfers")
+        if isinstance(listed, pd.DataFrame) and not listed.empty:
+            # a row for some routes or trips only (from_route_id, to_trip_id...) does not
+            # apply to every journey between its stops: those are left out
+            qualified = pd.Series(False, index=listed.index)
+            for column in ("from_route_id", "to_route_id", "from_trip_id", "to_trip_id"):
+                if column in listed:
+                    qualified |= listed[column].astype("string").str.strip().fillna("").ne("")
+            listed = listed.loc[~qualified]
         if isinstance(listed, pd.DataFrame) and not listed.empty:
             transfer_frames.append(
                 pd.DataFrame(
@@ -527,8 +540,9 @@ def prepare_timetable(
     wheelchair
         ``True`` leaves out the stops and trips known not to be accessible
         (``wheelchair_boarding`` and ``wheelchair_accessible`` 2, a stop taking its
-        station's when unknown); ``"strict"`` keeps only those known to be (1). Walks are
-        not checked for steps.
+        station's when unknown); ``"strict"`` keeps only those known to be (1). Either
+        also walks without steps, on :func:`step_free` edges (a warning says so when the
+        edges have no ``highway`` column to tell).
     """
     feeds = list(feeds)
     if date is None:
@@ -540,6 +554,13 @@ def prepare_timetable(
     span = (_minutes(start), _minutes(end))
     if span[1] <= span[0]:
         raise ValueError("end must come after start")
+    if wheelchair:
+        if "highway" not in edges_gdf.columns:
+            warnings.warn(
+                "the walking network has no 'highway' column: its steps cannot be left out",
+                stacklevel=2,
+            )
+        edges_gdf = step_free(edges_gdf)
     stops, stop_times, trips, listed = _read_timetable(feeds, date, span, wheelchair)
     stop_index = pd.Index(stops["stop"])
     patterns = _patterns(stop_times, stop_index)
@@ -648,6 +669,10 @@ def _query(
     n_jobs: int,
 ) -> pd.DataFrame:
     tt = timetable
+    if not step > 0:
+        raise ValueError("step must be positive")
+    if end < start:
+        raise ValueError("window must not be negative")
     first, last = tt.span
     if start < first - 1e-9 or end + max_time > last + 1e-9:
         raise ValueError(
@@ -663,7 +688,8 @@ def _query(
         tt, _ends_of(tt, origins), _ends_of(tt, destinations), origins, destinations, walk_limit
     )
     egress = _sorted_edges(egress, egress["minutes"])
-    times_of_day = np.arange(start, end, float(step))
+    # window=0: the departure alone
+    times_of_day = np.arange(start, end, float(step)) if end > start else np.array([start])
     n_stops, n_destinations = len(tt.stops), len(destinations)
     keep, index, patterns, transfers, egress = _prune(
         (access["b"].to_numpy(), access["minutes"].to_numpy()),
@@ -699,14 +725,13 @@ def _query(
                 np.minimum.at(on_foot[row], reach["b"].to_numpy(), reach["minutes"].to_numpy())
         query_access = np.repeat(walk, len(times_of_day), axis=0)
         query_departures = np.tile(times_of_day, len(chunk))
-        deadline = query_departures + max_time
         best = _raptor(
             query_access,
             patterns,
             transfers,
             query_departures,
             max_rides,
-            deadline,
+            query_departures + max_time,
             n_stops,
             board_slack,
         )
@@ -745,8 +770,11 @@ def _query(
 
 
 def _summarise(times: np.ndarray, percentiles: Sequence[int], max_time: float) -> dict:
-    """Percentiles over the departures (axis 1) of origins x departures x destinations."""
-    finite = np.where(np.isfinite(times), times, 1.0e9)
+    """Percentiles over the departures (axis 1) of origins x departures x destinations.
+
+    A time over ``max_time`` counts as not reached, however close: as with no route.
+    """
+    finite = np.where(times <= max_time, times, 1.0e9)
     values = np.percentile(finite, list(percentiles), axis=1, method="linear")
     return {
         p: np.where(value <= max_time, value, np.nan)

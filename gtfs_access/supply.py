@@ -107,11 +107,15 @@ def build_route_stop_graph(
         Lower bound, in minutes, for ride times (timetables often give 0 between close stops).
     """
     if not isinstance(feed, Mapping):
-        # an hour past the window, for the arrival of the rides that leave near its end
+        # an hour past the window, for the arrival of the rides that leave near its end, and
+        # an hour before it, for the vehicles that arrive before it and leave in it (the
+        # reading keeps stop times by their arrival)
+        start_minutes = (gtfs_time_to_minutes(window[0]) - 60) % (24 * 60)
         end_minutes = gtfs_time_to_minutes(window[1]) + 60
-        feed = read_feed(
-            feed, time_window=(window[0], minutes_to_gtfs_time(end_minutes)), shapes=False
-        )
+        reading = (minutes_to_gtfs_time(start_minutes), minutes_to_gtfs_time(end_minutes))
+        if gtfs_time_to_minutes(window[1]) - gtfs_time_to_minutes(window[0]) >= 22 * 60:
+            reading = None  # nearly the whole day: read it all
+        feed = read_feed(feed, time_window=reading, shapes=False)
     feed = dict(feed)
     feed["stop_times"] = interpolate_stop_times(feed["stop_times"])
     feed = expand_frequencies(feed)
@@ -286,7 +290,9 @@ def service_profile(
     if in_service:
         last = (trips["end"].clip(lower=trips["start"]) // bin_minutes).astype(int)
         counts = (last - first + 1).to_numpy()
-        bins = np.concatenate([np.arange(a, b + 1) for a, b in zip(first, last, strict=True)])
+        bins = np.concatenate(
+            [np.arange(a, b + 1) for a, b in zip(first, last, strict=True)] or [np.array([], int)]
+        )
         groups = np.repeat(trips[by].to_numpy(), counts)
     else:
         bins, groups = first.to_numpy(), trips[by].to_numpy()

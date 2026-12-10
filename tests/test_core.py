@@ -584,3 +584,48 @@ def test_route_frequency_counts_trips_past_its_stops(tmp_path):
     routes, _ = load_feeds([feed], crs=CRS, time_window=("08:00:00", "09:00:00"))
     assert len(routes) == 1 and routes["trips"].iloc[0] == 3
     assert routes["freq"].iloc[0] == pytest.approx(2)
+
+
+def test_network_distances_on_local_subgraphs_match_the_whole_graph(monkeypatch):
+    import gtfs_access.network as network
+
+    rng = np.random.default_rng(0)
+    side = 30  # a 30 x 30 grid of streets 50 m apart, with some diagonals and gaps
+    xy = [(i * 50.0, j * 50.0) for i in range(side) for j in range(side)]
+    nodes = gpd.GeoDataFrame(
+        {"nodeID": range(len(xy))}, geometry=[Point(x, y) for x, y in xy], crs=CRS
+    )
+    links = []
+    for i in range(side):
+        for j in range(side):
+            here = i * side + j
+            if i + 1 < side and rng.random() > 0.1:
+                links.append((here, here + side))
+            if j + 1 < side and rng.random() > 0.1:
+                links.append((here, here + 1))
+            if i + 1 < side and j + 1 < side and rng.random() > 0.8:
+                links.append((here, here + side + 1))
+    edges = gpd.GeoDataFrame(
+        {"u": [a for a, _ in links], "v": [b for _, b in links]},
+        geometry=[LineString([xy[a], xy[b]]) for a, b in links],
+        crs=CRS,
+    )
+    sources = rng.choice(len(xy), 60, replace=False)
+    targets = rng.choice(len(xy), 300, replace=False)
+    whole = network_distances(nodes, edges, sources, cutoff=180, targets=targets)
+    monkeypatch.setattr(network, "_LOCAL_FROM", 0)
+    local = network_distances(nodes, edges, sources, cutoff=180, targets=targets)
+    key = ["source", "target"]
+    pd.testing.assert_frame_equal(
+        whole.sort_values(key).reset_index(drop=True), local.sort_values(key).reset_index(drop=True)
+    )
+    assert len(whole) > 100
+    # and without targets, every node within reach
+    everything = network_distances(nodes, edges, sources, cutoff=180)
+    monkeypatch.setattr(network, "_LOCAL_FROM", 10**9)
+    pd.testing.assert_frame_equal(
+        everything.sort_values(key).reset_index(drop=True),
+        network_distances(nodes, edges, sources, cutoff=180)
+        .sort_values(key)
+        .reset_index(drop=True),
+    )
