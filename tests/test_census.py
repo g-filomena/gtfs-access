@@ -1,15 +1,19 @@
 import io
 import json
+import sys
 import zipfile
+from pathlib import Path
 
 import geopandas as gpd
-import numpy as np
 import pandas as pd
 import pytest
-from shapely.geometry import Point, box
+from shapely.geometry import box
 
 import gtfs_access as ga
-import gtfs_access.population as gp
+
+# the census readers live next to the notebooks that use them
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "docs" / "notebooks"))
+import census  # noqa: E402
 
 CRS = "EPSG:32632"
 
@@ -40,14 +44,6 @@ def test_areal_interpolation_needs_metres():
         ga.areal_interpolation(areas, areas)
 
 
-def test_ghsl_tiles_of_milan_and_liverpool():
-    assert ga.ghsl_tiles(Point(9.19, 45.46).buffer(0.01)) == [(4, 19)]
-    assert ga.ghsl_tiles(Point(-2.98, 53.41).buffer(0.01)) == [(3, 18)]
-    # the tiles meet at x = -41 km, about 0.6 degrees west of Greenwich in London
-    assert ga.ghsl_tiles(box(-0.5, 51.3, 0.3, 51.7)) == [(3, 19)]
-    assert ga.ghsl_tiles(box(-1.0, 51.3, 0.3, 51.7)) == [(3, 18), (3, 19)]
-
-
 def test_istat_sections_from_the_region_file(tmp_path):
     x, y = 500_000, 5_000_000
     sections = gpd.GeoDataFrame(
@@ -73,7 +69,7 @@ def test_istat_sections_from_the_region_file(tmp_path):
         for file in shp.iterdir():
             archive.write(file, f"SHP/{file.name}")
     area = gpd.GeoSeries([box(500_000, 5_000_000, 500_300, 5_000_100)], crs=CRS)
-    out = ga.istat_sections(area, "Lombardia", folder=tmp_path)
+    out = census.istat_sections(area, "Lombardia", folder=tmp_path)
     assert out["SEZ21_ID"].tolist() == [1, 2]
     assert out["population"].tolist() == [10, 20]
     assert "ISTAT" in out.attrs["attribution"]
@@ -85,7 +81,7 @@ def test_ons_output_areas_join_the_census_counts(tmp_path, monkeypatch):
         geometry=[box(-3.0, 53.40, -2.99, 53.41), box(-2.99, 53.40, -2.98, 53.41)],
         crs=4326,
     )
-    monkeypatch.setattr(gp, "_output_area_boundaries", lambda area, folder: boundaries)
+    monkeypatch.setattr(census, "_output_area_boundaries", lambda area, folder: boundaries)
     counts = pd.DataFrame(
         {
             "date": 2021,
@@ -96,37 +92,9 @@ def test_ons_output_areas_join_the_census_counts(tmp_path, monkeypatch):
     )
     with zipfile.ZipFile(tmp_path / "census2021-ts001.zip", "w") as archive:
         archive.writestr("census2021-ts001-oa.csv", counts.to_csv(index=False))
-    out = ga.ons_output_areas(box(-3.0, 53.40, -2.98, 53.41), crs=27700, folder=tmp_path)
+    out = census.ons_output_areas(box(-3.0, 53.40, -2.98, 53.41), crs=27700, folder=tmp_path)
     assert out["population"].tolist() == [250, 300]
     assert out.crs.to_epsg() == 27700
-
-
-def test_eurostat_population_reads_the_cells_of_the_area(tmp_path):
-    rasterio = pytest.importorskip("rasterio")
-    from rasterio.transform import from_origin
-
-    values = np.array([[0, 5, 10], [20, -1, 40]], dtype="float32")
-    with rasterio.open(
-        tmp_path / "eurostat_census_grid_2021_1km.tif",
-        "w",
-        driver="GTiff",
-        width=3,
-        height=2,
-        count=1,
-        dtype="float32",
-        crs="EPSG:3035",
-        transform=from_origin(4_000_000, 2_502_000, 1000, 1000),
-        nodata=-1,
-    ) as raster:
-        raster.write(values, 1)
-    area = gpd.GeoSeries([box(4_000_000, 2_500_000, 4_003_000, 2_502_000)], crs=3035)
-    out = ga.eurostat_population(area.buffer(-10), folder=tmp_path)
-    # the empty cell and the one without data are left out
-    assert sorted(out["population"]) == [5, 10, 20, 40]
-    assert out.geometry.area.tolist() == pytest.approx([1e6] * 4)
-    # an area over part of the first and last columns: their cells too
-    part = gpd.GeoSeries([box(4_000_400, 2_500_100, 4_002_600, 2_501_900)], crs=3035)
-    assert sorted(ga.eurostat_population(part, folder=tmp_path)["population"]) == [5, 10, 20, 40]
 
 
 def test_istat_workplaces_join_the_2011_census_of_industry(tmp_path):
@@ -156,7 +124,7 @@ def test_istat_workplaces_join_the_2011_census_of_industry(tmp_path):
     with zipfile.ZipFile(tmp_path / "istat_dati-sce_2011.zip", "w") as archive:
         archive.writestr("Dati_SCE_2011\\Sez_AttivitaEconomica\\03_AttEcon_SCE_2011.txt", units)
     area = gpd.GeoSeries([box(x, y, x + 300, y + 100)], crs=CRS)
-    out = ga.istat_workplaces(area, "Lombardia", folder=tmp_path)
+    out = census.istat_workplaces(area, "Lombardia", folder=tmp_path)
     assert out["SEZ2011"].tolist() == [151460000001, 151460000002]
     assert out["workers"].tolist() == [50, 0]
     assert out[["firm_workers", "public_workers", "nonprofit_workers", "units"]].iloc[
@@ -171,10 +139,10 @@ def test_ons_workplace_population(tmp_path, monkeypatch):
         geometry=[box(-3.0, 53.40, -2.99, 53.41), box(-2.99, 53.40, -2.98, 53.41)],
         crs=4326,
     )
-    monkeypatch.setattr(gp, "_output_area_boundaries", lambda area, folder: boundaries)
+    monkeypatch.setattr(census, "_output_area_boundaries", lambda area, folder: boundaries)
     with zipfile.ZipFile(tmp_path / "census2021-wp001.zip", "w") as archive:
         archive.writestr("WP001_oa.csv", "Output Areas Code,Count\nE1,5134\n")
-    out = ga.ons_workplace_population(box(-3.0, 53.40, -2.98, 53.41), folder=tmp_path)
+    out = census.ons_workplace_population(box(-3.0, 53.40, -2.98, 53.41), folder=tmp_path)
     assert out["workers"].tolist() == [5134, 0]
 
 
@@ -200,15 +168,15 @@ def test_output_area_pages_are_checked_and_retried(tmp_path, monkeypatch):
         calls.append(request.full_url)
         return io.BytesIO(json.dumps(pages.pop(0)).encode())
 
-    monkeypatch.setattr(gp.urllib.request, "urlopen", urlopen)
-    monkeypatch.setattr(gp.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(census.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(census.time, "sleep", lambda seconds: None)
     area = gpd.GeoSeries([box(-2.99, 53.39, -2.96, 53.41)], crs=4326)
-    found = gp._output_area_boundaries(area, tmp_path)
+    found = census._output_area_boundaries(area, tmp_path)
     assert found["OA21CD"].tolist() == ["E1", "E2"] and len(calls) == 3
     assert len(list(tmp_path.glob("ons_output_areas_2021_*.gpkg"))) == 1
     # an answer that stops short is an error, and nothing is kept
     other = gpd.GeoSeries([box(-1.99, 53.39, -1.96, 53.41)], crs=4326)
     pages[:] = [{"features": [], "exceededTransferLimit": True}]
     with pytest.raises(RuntimeError, match="gave none"):
-        gp._output_area_boundaries(other, tmp_path)
+        census._output_area_boundaries(other, tmp_path)
     assert len(list(tmp_path.glob("ons_output_areas_2021_*.gpkg"))) == 1

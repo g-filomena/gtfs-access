@@ -74,21 +74,12 @@
 
 ### Population
 
-- New: where people live, with the source's licence and attribution in `attrs`:
-  `istat_sections` (Italy's census sections, 2021), `ons_output_areas` (England and Wales,
-  Census 2021), `eurostat_population` (the 1 km census grid of the EU and EFTA, 2021) and
-  `ghsl_population` (the 100 m GHSL grid, the world, 1975-2030), with their files in
-  `SOURCES` (`istat_sections_2021_r<NN>`, `ons_census_2021_ts001`,
-  `eurostat_population_2021`, and `ghsl_source` for each tile). The grids need `rasterio`
-  (`pip install gtfs-access[raster]`).
-- New: `areal_interpolation` moves counts from census areas to the cells of a grid, in
-  proportion to their overlap.
-- New: where people work: `istat_workplaces` (Italy's census of industry and services,
-  2011, by census section: workers in firms, public bodies and non-profits) and
-  `ons_workplace_population` (England and Wales, Census 2021, by workplace Output Area),
-  with `istat_workplaces_2011`, `istat_sections_2011_r<NN>` and `ons_census_2021_wp001` in
-  `SOURCES`. The Output Areas are read page by page from the ONS's service, each page
-  checked and retried, and kept only when all were read.
+- New: `areal_interpolation` moves counts (residents, workers) from census areas to the
+  cells of a grid, in proportion to their overlap.
+- The census itself is read in the notebooks, not in the package: each country publishes it
+  in its own way, and the services change. `docs/notebooks/census.py` reads Italy's census
+  sections (ISTAT: residents 2021, workers 2011) and the Output Areas of England and Wales
+  (ONS, Census 2021: residents and workers) for the examples.
 
 ### Feeds
 
