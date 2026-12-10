@@ -24,7 +24,7 @@ jobs:
           path: data
           key: notebook-data-${{ github.run_id }}
           restore-keys: notebook-data-
-      - run: python -m pip install -e ".[osm,igraph,raster,examples,validation]"
+      - run: python -m pip install -e ".[osm,igraph,examples,validation]"
       - name: Run the notebooks
         env:
           TRANSITLAND_API_KEY: ${{ secrets.TRANSITLAND_API_KEY }}

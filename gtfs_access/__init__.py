@@ -10,7 +10,7 @@ from .accessibility import (
 from .checks import validate_feed
 from .cif import cif_to_gtfs, rail_stations_from_naptan
 from .corridors import desire_lines, route_frequency_on, segment_transects
-from .equity import gini, lorenz_curve, palma_ratio, zonal_summary
+from .equity import areal_interpolation, gini, lorenz_curve, palma_ratio, zonal_summary
 from .grid import (
     assign_values_to_grid_cells,
     create_hex_grid,
@@ -58,17 +58,6 @@ from .plot import (
     plot_ptal_surface,
     plot_surface,
 )
-from .population import (
-    ISTAT_REGIONS,
-    areal_interpolation,
-    eurostat_population,
-    ghsl_population,
-    ghsl_tiles,
-    istat_sections,
-    istat_workplaces,
-    ons_output_areas,
-    ons_workplace_population,
-)
 from .ptal import PTAL_AM_PEAK, PTAL_BANDS, PTALParams, compute_ptal, ptal_band
 from .sources import (
     BODS_REGIONS,
@@ -78,8 +67,6 @@ from .sources import (
     bods_source,
     data_dir,
     fetch,
-    ghsl_source,
-    istat_source,
     sources_table,
 )
 from .supply import TransitSupply, build_route_stop_graph, service_profile, service_span
@@ -97,7 +84,6 @@ __all__ = [
     "BODS_REGIONS",
     "DataSource",
     "ISOCHRONE_LEVELS",
-    "ISTAT_REGIONS",
     "OSM_ATTRIBUTION",
     "PTALParams",
     "PTAL_AM_PEAK",
@@ -126,7 +112,6 @@ __all__ = [
     "data_dir",
     "desire_lines",
     "drop_one_stop_trips",
-    "eurostat_population",
     "expand_frequencies",
     "feed_to_gdfs",
     "fetch",
@@ -134,18 +119,12 @@ __all__ = [
     "filter_stop_times_by_window",
     "filter_trips_by_services",
     "gdfs_to_multigraph",
-    "ghsl_population",
-    "ghsl_source",
-    "ghsl_tiles",
     "gini",
     "floating_catchment",
     "gravity_accessibility",
     "gtfs_time_to_minutes",
     "interpolate_stop_times",
     "isochrone_grid",
-    "istat_sections",
-    "istat_workplaces",
-    "istat_source",
     "load_feeds",
     "lorenz_curve",
     "minutes_to_gtfs_time",
@@ -155,8 +134,6 @@ __all__ = [
     "nearest_opportunity",
     "network_distances",
     "step_free",
-    "ons_output_areas",
-    "ons_workplace_population",
     "osm_boundary",
     "osm_features",
     "osm_stations",

@@ -126,4 +126,41 @@ def zonal_summary(
     return result
 
 
-__all__ = ["gini", "lorenz_curve", "palma_ratio", "zonal_summary"]
+def areal_interpolation(
+    source: gpd.GeoDataFrame,
+    target: gpd.GeoDataFrame,
+    columns: str | Sequence[str] = "population",
+) -> pd.DataFrame:
+    """Counts of ``source`` areas moved to ``target`` cells, in proportion to their overlap.
+
+    Each source area gives a cell the share of its count that the cell covers of its area:
+    people are taken as spread evenly within each area. That is closest to the truth when
+    the areas are small (census sections, Output Areas, 100 m cells). Returns the
+    ``columns`` for each row of ``target`` (0 where no area overlaps it).
+    """
+    columns = [columns] if isinstance(columns, str) else list(columns)
+    source = source.to_crs(target.crs)
+    if not source.crs or not source.crs.is_projected:
+        raise ValueError("use a projected CRS, in metres, for the areas to be right")
+    pieces = gpd.overlay(
+        source[[*columns, "geometry"]].assign(_source_area=source.geometry.area),
+        gpd.GeoDataFrame(
+            {"_target": np.arange(len(target))}, geometry=target.geometry.values, crs=target.crs
+        ),
+        how="intersection",
+        keep_geom_type=True,
+    )
+    share = pieces.geometry.area / pieces["_source_area"]
+    moved = pd.DataFrame(
+        {
+            column: pd.to_numeric(pieces[column], errors="coerce").fillna(0) * share
+            for column in columns
+        }
+    )
+    totals = moved.groupby(pieces["_target"].to_numpy()).sum()
+    out = totals.reindex(np.arange(len(target)), fill_value=0.0)
+    out.index = target.index
+    return out
+
+
+__all__ = ["areal_interpolation", "gini", "lorenz_curve", "palma_ratio", "zonal_summary"]

@@ -32,7 +32,6 @@ Extras:
   from OpenStreetMap;
 - `pip install gtfs-access[igraph]` adds igraph, which `multiplex_centrality` uses to compute
   betweenness and closeness much faster;
-- `pip install gtfs-access[raster]` adds rasterio, for the population grids;
 - `pip install gtfs-access[r5]` adds r5py, to route on the timetable with R5 (it needs Java
   21) as well as with gtfs-access's own RAPTOR.
 
@@ -50,12 +49,6 @@ time. `sources_table()` lists them all:
 | `naptan` | Stops and stations of Great Britain | OGL v3 |
 | `ons_combined_authorities` | Boundaries of England's combined authorities | OGL v3 |
 | `tfl_ptal_2015` | TfL's PTAL, every 100 m over London | OGL v2 |
-| `istat_sections_2021_r<NN>` | Census sections of an Italian region, with residents (2021) | CC BY 4.0 |
-| `ons_census_2021_ts001` | Residents of England and Wales by Output Area (Census 2021) | OGL v3 |
-| `eurostat_population_2021` | Residents on a 1 km grid, EU and EFTA (Census 2021) | CC BY 4.0 |
-| `istat_sections_2011_r<NN>`, `istat_workplaces_2011` | Census sections of an Italian region (2011), and their workers (census of industry and services) | CC BY 4.0 |
-| `ons_census_2021_wp001` | Workers of England and Wales by workplace Output Area (Census 2021) | OGL v3 |
-| `ghsl_pop_e<year>_r<row>_c<col>` | Residents on a 100 m grid, the world (GHS-POP, JRC) | CC BY 4.0 |
 
 `uk_rail` needs a free API key from [Transitland](https://www.transit.land), in the
 `TRANSITLAND_API_KEY` environment variable; the others need no account. `walk_network`,
@@ -225,16 +218,18 @@ by_hour = ga.timetable_travel_time_matrix(
 ga.timetable_itinerary(timetable, origin, destination, "08:15:00")
 ```
 
-People live where the census counts them: `istat_sections`, `ons_output_areas`,
-`eurostat_population` and `ghsl_population` get the residents of an area, and
-`areal_interpolation` moves them to the grid. Where people work: `istat_workplaces` (Italy,
-by census section, 2011) and `ons_workplace_population` (England and Wales, by Output Area,
-Census 2021). `lorenz_curve`, `gini` and `palma_ratio`
-measure how evenly accessibility is shared, weighted by population; `zonal_summary`
-averages a grid over wards or census areas.
+People live and work where the census counts them, by census area: `areal_interpolation`
+moves the counts to the grid. Reading the census is left to the notebooks, since each
+country publishes it in its own way: `docs/notebooks/census.py` reads Italy's (ISTAT) and
+England and Wales's (ONS), residents and workers, for the examples; copy it next to your
+own notebook to use it. `lorenz_curve`, `gini` and `palma_ratio` measure how evenly
+accessibility is shared, weighted by population; `zonal_summary` averages a grid over
+wards or census areas.
 
 ```python
-sections = ga.istat_sections(area, "Lombardia", crs=CRS)
+import census  # docs/notebooks/census.py
+
+sections = census.istat_sections(area, "Lombardia", crs=CRS)
 cells["population"] = ga.areal_interpolation(sections, cells)["population"]
 ga.gini(access["within_20"], weights=cells["population"])
 ```

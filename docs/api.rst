@@ -24,8 +24,6 @@ needs a free Transitland API key in the ``TRANSITLAND_API_KEY`` environment vari
    sources_table
    data_dir
    bods_source
-   ghsl_source
-   istat_source
    DataSource
 
 OpenStreetMap
@@ -206,22 +204,14 @@ matrices, itineraries and isochrones then route on it at any time of its span.
 Population and workplaces
 -------------------------
 
-Where people live, by census area or on a grid: ISTAT census sections (Italy), ONS Output
-Areas (England and Wales), the Eurostat 1 km census grid (EU and EFTA) and the GHSL 100 m
-grid (the world); and where they work: workers by Output Area (Census 2021) and by census
-section (ISTAT, 2011). ``areal_interpolation`` moves the counts to an analysis grid. The
-grids need ``rasterio`` (``pip install gtfs-access[raster]``).
+``areal_interpolation`` moves counts of people (residents, workers) from census areas to
+an analysis grid. Reading the census itself is left to the notebooks: each country
+publishes it in its own way, and ``docs/notebooks/census.py`` reads those of Italy (ISTAT)
+and of England and Wales (ONS) for the examples.
 
 .. autosummary::
    :toctree: api/
 
-   istat_sections
-   ons_output_areas
-   istat_workplaces
-   ons_workplace_population
-   eurostat_population
-   ghsl_population
-   ghsl_tiles
    areal_interpolation
 
 Equity

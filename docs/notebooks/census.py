@@ -1,44 +1,39 @@
-"""Where people live: population by census area or on a grid, from open data.
+"""Where people live and work, from the census: helpers for the example notebooks.
 
-- :func:`istat_sections`: the census sections of Italy (ISTAT, 2021), a few hundred people
-  each in a city;
-- :func:`ons_output_areas`: the Output Areas of England and Wales (ONS, Census 2021),
-  100 to 625 people each;
-- :func:`eurostat_population`: the 1 km census grid of the European Union and EFTA
-  (Eurostat, 2021);
-- :func:`ghsl_population`: the 100 m grid of the Global Human Settlement Layer (JRC),
-  worldwide, modelled from census data and built-up areas.
+Not part of gtfs-access. Each country publishes its census in its own way, and the
+services change, so these readers live next to the notebooks that use them; copy this
+file next to your own notebook to use them too.
 
-:func:`areal_interpolation` moves counts from these areas to the cells of an analysis
-grid, so that PTAL or accessibility can be weighted by the people who live in each cell
-(see :mod:`gtfs_access.equity`). The grids need ``rasterio`` (``pip install
-gtfs-access[raster]``).
+- :func:`istat_sections` and :func:`istat_workplaces`: Italy's census sections, with
+  their residents (2021) and workers (2011), for the Milan notebook;
+- :func:`ons_output_areas` and :func:`ons_workplace_population`: the Output Areas of
+  England and Wales, with their residents and workers (Census 2021), for the Liverpool
+  City Region notebook.
+
+:func:`gtfs_access.areal_interpolation` moves their counts to the cells of a grid.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import math
 import time
 import urllib.parse
 import urllib.request
 import zipfile
-from collections.abc import Sequence
 
 import geopandas as gpd
 import numpy as np
 import pandas as pd
-import shapely
 from shapely.geometry.base import BaseGeometry
 
-from .sources import (
-    ONS_OUTPUT_AREAS_SOURCE,
-    SOURCES,
+from gtfs_access.sources import (
+    CC_BY_4,
+    OGL_V3,
     USER_AGENT,
+    DataSource,
     data_dir,
     fetch,
-    ghsl_source,
     write_record,
 )
 
@@ -66,8 +61,111 @@ ISTAT_REGIONS: dict[str, int] = {
 }
 """ISTAT codes of the Italian regions."""
 
-GHSL_EPOCHS = tuple(range(1975, 2035, 5))
-MOLLWEIDE = "ESRI:54009"
+
+def istat_source(region: int, year: int = 2021) -> DataSource:
+    """The census sections of an Italian region (ISTAT, basi territoriali 2021 or 2011)."""
+    if year == 2021:
+        return DataSource(
+            key=f"istat_sections_2021_r{region:02d}",
+            title=f"Basi territoriali 2021, sezioni di censimento (regione {region:02d})",
+            publisher="Istituto Nazionale di Statistica (ISTAT)",
+            page="https://www.istat.it/notizia/basi-territoriali-e-variabili-censuarie/",
+            licence=CC_BY_4[0],
+            licence_url=CC_BY_4[1],
+            attribution="Fonte: ISTAT, Basi territoriali e variabili censuarie 2021 (CC BY 4.0).",
+            filename=f"istat_R{region:02d}_21.zip",
+            url=f"https://www.istat.it/storage/cartografia/basi_territoriali/2021/R{region:02d}_21.zip",
+            coverage="The census sections of the region in WGS 84 / UTM 32N, with residents "
+            "(POP21) and households (FAM21) on 31 December 2021",
+        )
+    if year == 2011:
+        return DataSource(
+            key=f"istat_sections_2011_r{region:02d}",
+            title=f"Basi territoriali 2011, sezioni di censimento (regione {region:02d})",
+            publisher="Istituto Nazionale di Statistica (ISTAT)",
+            page="https://www.istat.it/notizia/basi-territoriali-e-variabili-censuarie/",
+            licence=CC_BY_4[0],
+            licence_url=CC_BY_4[1],
+            attribution="Fonte: ISTAT, Basi territoriali e variabili censuarie 2011 (CC BY 4.0).",
+            filename=f"istat_R{region:02d}_11_WGS84.zip",
+            url="https://www.istat.it/storage/cartografia/basi_territoriali/WGS_84_UTM/2011/"
+            f"R{region:02d}_11_WGS84.zip",
+            coverage="The census sections of the region in 2011, in WGS 84 / UTM 32N",
+        )
+    raise ValueError("year must be 2021 or 2011")
+
+
+ONS_OUTPUT_AREAS_SOURCE = DataSource(
+    key="ons_output_areas_2021",
+    title="Output Areas (December 2021) Boundaries EW BGC (V2)",
+    publisher="Office for National Statistics, Open Geography Portal",
+    page="https://geoportal.statistics.gov.uk/",
+    licence=OGL_V3[0],
+    licence_url=OGL_V3[1],
+    attribution="Source: Office for National Statistics licensed under the Open "
+    "Government Licence v3.0. Contains OS data © Crown copyright and database right "
+    "2021.",
+    filename="ons_output_areas_2021.gpkg",
+    url="https://services1.arcgis.com/ESMARspQHYMw9BZ9/arcgis/rest/services/"
+    "OA_2021_EW_BGC_V2_RUC/FeatureServer/0/query",
+    coverage="Output Areas of England and Wales, generalised to 20 m; downloaded for "
+    "a study area by ons_output_areas",
+)
+"""The boundaries of the Output Areas, which ``ons_output_areas`` downloads for a study
+area from the ONS's feature service, a page at a time: not a single file to ``fetch``."""
+
+
+SOURCES: dict[str, DataSource] = {
+    source.key: source
+    for source in [
+        *(istat_source(region) for region in range(1, 21)),
+        *(istat_source(region, 2011) for region in range(1, 21)),
+        DataSource(
+            key="istat_workplaces_2011",
+            title="9° Censimento dell'industria e dei servizi 2011: dati per sezione di censimento",
+            publisher="Istituto Nazionale di Statistica (ISTAT)",
+            page="https://www.istat.it/notizia/basi-territoriali-e-variabili-censuarie/",
+            licence=CC_BY_4[0],
+            licence_url=CC_BY_4[1],
+            attribution="Fonte: ISTAT, 9° Censimento dell'industria e dei servizi e "
+            "Censimento delle istituzioni non profit, 2011 (CC BY 4.0).",
+            filename="istat_dati-sce_2011.zip",
+            url="https://www.istat.it/storage/cartografia/variabili-censuarie/dati-sce_2011.zip",
+            coverage="Local units and workers (addetti) of firms, public institutions and "
+            "non-profits by 2011 census section and ATECO group, by region",
+        ),
+        DataSource(
+            key="ons_census_2021_ts001",
+            title="Census 2021, TS001: number of usual residents",
+            publisher="Office for National Statistics, through Nomis",
+            page="https://www.nomisweb.co.uk/sources/census_2021_bulk",
+            licence=OGL_V3[0],
+            licence_url=OGL_V3[1],
+            attribution="Source: Office for National Statistics licensed under the Open "
+            "Government Licence v3.0 (Census 2021).",
+            filename="census2021-ts001.zip",
+            url="https://www.nomisweb.co.uk/output/census/2021/census2021-ts001.zip",
+            coverage="Usual residents of England and Wales by Output Area, LSOA, MSOA and "
+            "local authority, 21 March 2021",
+        ),
+        DataSource(
+            key="ons_census_2021_wp001",
+            title="Census 2021, WP001: workplace population",
+            publisher="Office for National Statistics, through Nomis",
+            page="https://www.nomisweb.co.uk/sources/census_2021_wp",
+            licence=OGL_V3[0],
+            licence_url=OGL_V3[1],
+            attribution="Source: Office for National Statistics licensed under the Open "
+            "Government Licence v3.0 (Census 2021).",
+            filename="census2021-wp001.zip",
+            url="https://www.nomisweb.co.uk/output/census/2021/wp001.zip",
+            coverage="Usual residents aged 16 and over working in each Output Area, LSOA, "
+            "MSOA and local authority of England and Wales, 21 March 2021",
+        ),
+        ONS_OUTPUT_AREAS_SOURCE,
+    ]
+}
+"""The census files these helpers read, by key: pass them to ``gtfs_access.fetch``."""
 
 
 def _area(area) -> gpd.GeoSeries:
@@ -90,97 +188,6 @@ def _finish(frame: gpd.GeoDataFrame, area: gpd.GeoSeries, crs, attribution: str)
     return frame
 
 
-def _rasterio():
-    try:
-        import rasterio
-    except ImportError as error:
-        raise ImportError(
-            "population grids need rasterio: pip install gtfs-access[raster]"
-        ) from error
-    return rasterio
-
-
-def _cells(raster_path: str, bounds, *, column: str = "population") -> gpd.GeoDataFrame:
-    """The cells of a raster within ``bounds`` (in its CRS) with a value above 0, as squares."""
-    rasterio = _rasterio()
-    from rasterio.windows import Window, from_bounds
-
-    with rasterio.open(raster_path) as raster:
-        exact = from_bounds(*bounds, transform=raster.transform)
-        # every pixel the bounds touch, even in part: floor the start, ceil the end
-        col, row = math.floor(exact.col_off), math.floor(exact.row_off)
-        window = Window(
-            col,
-            row,
-            max(1, math.ceil(exact.col_off + exact.width) - col),
-            max(1, math.ceil(exact.row_off + exact.height) - row),
-        )
-        values = raster.read(1, window=window, boundless=True, fill_value=0).astype(float)
-        if raster.nodata is not None:
-            values[values == raster.nodata] = 0.0
-        transform = raster.window_transform(window)
-        crs = raster.crs
-    rows, cols = np.nonzero(values > 0)
-    width, height = transform.a, -transform.e
-    left = transform.c + cols * width
-    top = transform.f - rows * height
-    boxes = shapely.box(left, top - height, left + width, top)
-    return gpd.GeoDataFrame({column: values[rows, cols]}, geometry=boxes, crs=crs)
-
-
-def eurostat_population(area, crs=None, *, folder=None) -> gpd.GeoDataFrame:
-    """Residents on the 1 km grid of the 2021 census, in the European Union and EFTA.
-
-    Returns the cells that intersect ``area``, with ``population``, in ``crs`` (ETRS89-LAEA,
-    EPSG:3035, by default). The United Kingdom is not covered: use :func:`ons_output_areas`.
-    """
-    area = _area(area)
-    path = fetch("eurostat_population_2021", folder)
-    bounds = area.to_crs(3035).total_bounds
-    cells = _cells(str(path), bounds)
-    return _finish(cells, area, crs, SOURCES["eurostat_population_2021"].attribution)
-
-
-def ghsl_tiles(area) -> list[tuple[int, int]]:
-    """The (row, column) of the GHSL 100 m tiles that cover ``area``.
-
-    The tiles are 1,000 km squares of the World Mollweide projection, numbered from 1 at
-    the top left corner (-18,041,000, 9,000,000).
-    """
-    left, bottom, right, top = _area(area).to_crs(MOLLWEIDE).total_bounds
-    columns = range(
-        int((left + 18_041_000) // 1_000_000) + 1, int((right + 18_041_000) // 1_000_000) + 2
-    )
-    rows = range(
-        int((9_000_000 - top) // 1_000_000) + 1, int((9_000_000 - bottom) // 1_000_000) + 2
-    )
-    return [(row, column) for row in rows for column in columns]
-
-
-def ghsl_population(area, crs=None, *, epoch: int = 2025, folder=None) -> gpd.GeoDataFrame:
-    """Residents on the 100 m grid of the Global Human Settlement Layer (GHS-POP R2023A).
-
-    The grid is modelled: census counts spread over the built-up areas seen from
-    satellites, for ``epoch`` (1975 to 2030, every 5 years; 2025 and 2030 are
-    projections). It covers the world, with a tile of about 100 MB downloaded for each
-    1,000 km square. Returns the cells with people that intersect ``area``, with
-    ``population``, in ``crs`` (World Mollweide by default).
-    """
-    if epoch not in GHSL_EPOCHS:
-        raise ValueError(f"epoch must be one of {GHSL_EPOCHS}")
-    area = _area(area)
-    bounds = area.to_crs(MOLLWEIDE).total_bounds
-    frames = []
-    for row, column in ghsl_tiles(area):
-        source = ghsl_source(row, column, epoch)
-        path = fetch(source, folder)
-        name = source.filename.replace(".zip", ".tif")
-        frames.append(_cells(f"zip://{path.as_posix()}!/{name}", bounds))
-    # each tile gives its own cells: beyond its edges, the read is filled with 0 and dropped
-    cells = gpd.GeoDataFrame(pd.concat(frames, ignore_index=True), crs=frames[0].crs)
-    return _finish(cells, area, crs, source.attribution)
-
-
 def istat_sections(area, region: int | str, crs=None, *, folder=None) -> gpd.GeoDataFrame:
     """The census sections of an Italian region (ISTAT, 2021) that intersect ``area``.
 
@@ -195,7 +202,7 @@ def istat_sections(area, region: int | str, crs=None, *, folder=None) -> gpd.Geo
     """
     code = ISTAT_REGIONS[region] if isinstance(region, str) else int(region)
     key = f"istat_sections_2021_r{code:02d}"
-    path = fetch(key, folder)
+    path = fetch(SOURCES[key], folder)
     area = _area(area)
     bounds = tuple(area.to_crs(32632).total_bounds)
     sections = gpd.read_file(
@@ -221,7 +228,7 @@ def istat_workplaces(area, region: int | str, crs=None, *, folder=None) -> gpd.G
     """
     code = ISTAT_REGIONS[region] if isinstance(region, str) else int(region)
     key = f"istat_sections_2011_r{code:02d}"
-    path = fetch(key, folder)
+    path = fetch(SOURCES[key], folder)
     area = _area(area)
     bounds = tuple(area.to_crs(32632).total_bounds)
     sections = gpd.read_file(
@@ -231,7 +238,7 @@ def istat_workplaces(area, region: int | str, crs=None, *, folder=None) -> gpd.G
     )
     sections["SEZ2011"] = pd.to_numeric(sections["SEZ2011"], errors="coerce").astype("Int64")
     sections["PRO_COM"] = pd.to_numeric(sections["PRO_COM"], errors="coerce").astype("Int64")
-    table = fetch("istat_workplaces_2011", folder)
+    table = fetch(SOURCES["istat_workplaces_2011"], folder)
     with zipfile.ZipFile(table) as archive:
         names = [
             name
@@ -342,7 +349,7 @@ def ons_output_areas(area, crs=None, *, folder=None) -> gpd.GeoDataFrame:
     """
     area = _area(area)
     boundaries = _output_area_boundaries(area, folder)
-    table = fetch("ons_census_2021_ts001", folder)
+    table = fetch(SOURCES["ons_census_2021_ts001"], folder)
     with zipfile.ZipFile(table) as archive, archive.open("census2021-ts001-oa.csv") as fh:
         counts = pd.read_csv(fh)
     counts = counts.rename(
@@ -369,7 +376,7 @@ def ons_workplace_population(area, crs=None, *, folder=None) -> gpd.GeoDataFrame
     """
     area = _area(area)
     boundaries = _output_area_boundaries(area, folder)
-    table = fetch("ons_census_2021_wp001", folder)
+    table = fetch(SOURCES["ons_census_2021_wp001"], folder)
     with zipfile.ZipFile(table) as archive, archive.open("WP001_oa.csv") as fh:
         counts = pd.read_csv(fh)
     counts = counts.rename(columns={"Output Areas Code": "OA21CD", "Count": "workers"})
@@ -379,53 +386,3 @@ def ons_workplace_population(area, crs=None, *, folder=None) -> gpd.GeoDataFrame
         f"{ONS_OUTPUT_AREAS_SOURCE.attribution} {SOURCES['ons_census_2021_wp001'].attribution}"
     )
     return _finish(areas, area, crs, attribution)
-
-
-def areal_interpolation(
-    source: gpd.GeoDataFrame,
-    target: gpd.GeoDataFrame,
-    columns: str | Sequence[str] = "population",
-) -> pd.DataFrame:
-    """Counts of ``source`` areas moved to ``target`` cells, in proportion to their overlap.
-
-    Each source area gives a cell the share of its count that the cell covers of its area:
-    people are taken as spread evenly within each area. That is closest to the truth when
-    the areas are small (census sections, Output Areas, 100 m cells). Returns the
-    ``columns`` for each row of ``target`` (0 where no area overlaps it).
-    """
-    columns = [columns] if isinstance(columns, str) else list(columns)
-    source = source.to_crs(target.crs)
-    if not source.crs or not source.crs.is_projected:
-        raise ValueError("use a projected CRS, in metres, for the areas to be right")
-    pieces = gpd.overlay(
-        source[[*columns, "geometry"]].assign(_source_area=source.geometry.area),
-        gpd.GeoDataFrame(
-            {"_target": np.arange(len(target))}, geometry=target.geometry.values, crs=target.crs
-        ),
-        how="intersection",
-        keep_geom_type=True,
-    )
-    share = pieces.geometry.area / pieces["_source_area"]
-    moved = pd.DataFrame(
-        {
-            column: pd.to_numeric(pieces[column], errors="coerce").fillna(0) * share
-            for column in columns
-        }
-    )
-    totals = moved.groupby(pieces["_target"].to_numpy()).sum()
-    out = totals.reindex(np.arange(len(target)), fill_value=0.0)
-    out.index = target.index
-    return out
-
-
-__all__ = [
-    "ISTAT_REGIONS",
-    "areal_interpolation",
-    "eurostat_population",
-    "ghsl_population",
-    "ghsl_tiles",
-    "istat_sections",
-    "istat_workplaces",
-    "ons_output_areas",
-    "ons_workplace_population",
-]
