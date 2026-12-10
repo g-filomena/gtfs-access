@@ -259,6 +259,12 @@ def test_ptal_sums_modes_and_halves_secondary_routes():
     assert out["ai_metro"].iloc[0] == pytest.approx(metro)
     assert out["ai"].iloc[0] == pytest.approx(4.5 + metro)
     assert out["dominant_mode"].iloc[0] == "bus"
+    # streets one way for cars are walked both ways, by streets or by nodes
+    for snap in ("street", "node"):
+        one_way = compute_ptal(nodes, edges.assign(oneway=True), POINT, stops, snap=snap)
+        both = compute_ptal(nodes, edges, POINT, stops, snap=snap)
+        assert both["ai"].iloc[0] > 0
+        assert one_way["ai"].iloc[0] == pytest.approx(both["ai"].iloc[0])
 
 
 def test_ptal_walk_limits_by_mode():

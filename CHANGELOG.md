@@ -9,7 +9,8 @@
   nearest street (not the network's islands) and walks to it, then along it to either
   end; two places on one street are joined along it, and places that coincide are 0
   minutes apart; edges without `u` and `v` (a file of street lines) join the nodes nearest
-  their ends. `cumulative_opportunities`, `gravity_accessibility` (a negative exponential with a
+  their ends. Streets marked one way (for cars, as OSMnx keeps them) are walked both ways;
+  only the rides of a multiplex keep their direction. `cumulative_opportunities`, `gravity_accessibility` (a negative exponential with a
   half-life in minutes) and `nearest_opportunity` (the nearest, or the `n`-th) turn it into
   accessibility measures.
 - New: `floating_catchment`, the two-step floating catchment area (2SFCA): opportunities per
@@ -97,7 +98,8 @@
 - New: times left blank at stops that are not timepoints are interpolated between the
   timed stops of the trip, by `shape_dist_traveled` when given
   (`interpolate_stop_times`). Those stops lost their services before. A time window keeps
-  a trip with blank times whole, so that those near its edges are filled in too.
+  whole a trip with blank times whose timed stops span across it, so that the blanks near
+  its edges are filled in too, and reads no more of the others than before.
 - New: `validate_feed` lists what in a feed the analyses would miss or get wrong.
 - New: `write_feed` writes a feed back as a GTFS archive; the same feed always gives the
   same bytes.
@@ -125,7 +127,9 @@
   edges run.
 - Changed: `mode_resilience` and `resilience_by_edge_group` measure the path costs between
   walking nodes (`sample_layer="ped"`): places, not stops, whose costs carried half a wait.
-- Fixed: a circular route lost its last segment, back to the stop where it starts.
+  A `sample_layer` that no node has (a walking layer named otherwise) is an error.
+- Fixed: a circular route lost its last segment, back to the stop where it starts. Routes
+  in pieces (MultiLineStrings) are left out of `split_routes_at_stops`, as before.
 - Fixed: a route that serves a stop twice (a loop at the end of the line, or a return along
   the same street) was split at one of its passages only, and lost the segments between
   them. Routes from `load_feeds` now carry their `pattern` (their stop IDs in order), and
@@ -145,7 +149,8 @@
 ### Service supply
 
 - Fixed: `build_route_stop_graph` ignored windows across midnight and trips after 24:00, and
-  counted at a terminus the trips that end there as departures. Given a path, it reads only
+  counted at a terminus the trips that end there as departures; a stop with an arrival and
+  no departure time now counts as a departure at its arrival. Given a path, it reads only
   the window (and the hour before and after it) of the feed, so that a vehicle that arrives
   before the window and leaves in it counts.
 

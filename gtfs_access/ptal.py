@@ -247,6 +247,7 @@ def compute_ptal(
             cutoff=max(params.max_walk.values()),
             targets=origins["node"].unique(),
             node_id=node_id,
+            oneway=None,  # on foot: both ways
         ).rename(columns={"source": "node", "target": "origin_node"})
         pairs = reach.merge(
             pd.DataFrame(stops[["node", "stop_snap", "route", "direction", "mode", "freq"]]),

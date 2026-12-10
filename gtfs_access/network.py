@@ -435,6 +435,25 @@ def _street_ends(
     )
 
 
+def _two_way_on_foot(edges: gpd.GeoDataFrame, layer: str | None) -> gpd.GeoDataFrame:
+    """The edges, those walked (of ``layer``, or all without layers) both ways.
+
+    An OSMnx network of a city keeps its one-way streets for cars; on foot, they run both
+    ways. Only the rides of a multiplex keep their direction.
+    """
+    if "oneway" not in edges.columns:
+        return edges
+    if "layer" not in edges.columns:
+        on_foot = np.ones(len(edges), dtype=bool)
+    elif layer is not None:
+        on_foot = edges["layer"].eq(layer).to_numpy()
+    else:
+        return edges
+    if not on_foot.any():
+        return edges
+    return edges.assign(oneway=edges["oneway"].where(~on_foot, False))
+
+
 def _walkable(nodes, edges, *, layer, node_id: str, weight: str, to_minutes: float):
     """The streets that places are put on, and their cost in ``weight``.
 
@@ -443,6 +462,7 @@ def _walkable(nodes, edges, *, layer, node_id: str, weight: str, to_minutes: flo
     length at ``to_minutes`` per metre. Returns the edges (with ``weight``), the streets and
     the cost of each street.
     """
+    edges = _two_way_on_foot(edges, layer)
     streets = np.ones(len(edges), dtype=bool)
     if layer is not None and "layer" in edges.columns:
         streets &= edges["layer"].eq(layer).to_numpy()
