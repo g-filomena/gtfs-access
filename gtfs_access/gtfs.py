@@ -44,13 +44,16 @@ Feed = Mapping[str, pd.DataFrame]
 TimeWindow = tuple[str, str]
 
 
+_CHUNK_ROWS = 1_000_000  # rows of a table read at a time, when filtered
+
+
 def _read_csv(handle, keep=None) -> pd.DataFrame:
     """Read a GTFS table as text; with ``keep``, in chunks, keeping the rows it selects."""
     if keep is None:
         return pd.read_csv(handle, dtype=str, low_memory=False)
     chunks = [
         chunk.loc[keep(chunk)]
-        for chunk in pd.read_csv(handle, dtype=str, low_memory=False, chunksize=1_000_000)
+        for chunk in pd.read_csv(handle, dtype=str, low_memory=False, chunksize=_CHUNK_ROWS)
     ]
     return pd.concat(chunks, ignore_index=True) if chunks else pd.DataFrame()
 
@@ -155,18 +158,28 @@ def read_feed(
     templates = set(frequencies["trip_id"].astype(str)) if "trip_id" in frequencies else set()
     keep_stop_times = None
     window = None
+    seen: set[str] = set()  # the trips of the chunks read so far
+    blank_trips: set[str] = set()  # those with a blank time, kept whole
+    split_trips: set[str] = set()  # those whose rows before the first blank were dropped
     if time_window:
         window = tuple(time_window)
         window_hours(window)  # validates it
 
         def keep_stop_times(chunk: pd.DataFrame) -> pd.Series:
-            # Blank times are kept to be interpolated, and the trips of frequencies.txt whole,
-            # since their copies can fall in the window when the template does not.
+            # The trips with a blank time are kept whole, for the blanks to be interpolated
+            # between timed stops that can lie outside the window; the trips of
+            # frequencies.txt too, since their copies can fall in the window when the
+            # template does not.
+            trips = chunk["trip_id"].astype(str)
             times = _stop_time(chunk, "arrival_time")
             blank = times.isna() | times.astype(str).str.strip().eq("")
-            keep = _window_mask(times, window) | blank
+            flagged = set(trips[blank]) - blank_trips
+            split_trips.update(flagged & seen)
+            blank_trips.update(flagged)
+            seen.update(trips.unique())
+            keep = _window_mask(times, window) | trips.isin(blank_trips)
             if templates:
-                keep |= chunk["trip_id"].astype(str).isin(templates)
+                keep |= trips.isin(templates)
             return keep
 
     feed = {
@@ -177,6 +190,15 @@ def read_feed(
         else pd.DataFrame()
         for table in GTFS_TABLES
     }
+    if split_trips:  # a trip across two chunks, with its first blank in the second: again
+        stop_times = feed["stop_times"]
+        whole = _read_table(
+            source, "stop_times", lambda chunk: chunk["trip_id"].astype(str).isin(split_trips)
+        )
+        feed["stop_times"] = pd.concat(
+            [stop_times.loc[~stop_times["trip_id"].astype(str).isin(split_trips)], whole],
+            ignore_index=True,
+        )
 
     if require_core_tables:
         missing = [table for table in REQUIRED_TABLES if feed[table].empty]
@@ -541,7 +563,8 @@ def common_service_date(
         A name, or 0 (Monday) to 6.
     start
         The first date to consider: by default today, or the latest start of the feeds if
-        later. For feeds that have all ended (an archive), the latest start of the feeds.
+        later. For feeds that have all ended (an archive), the latest start of the feeds;
+        when a feed ends before the next ``weekday``, the ``horizon`` days before it ends.
     horizon
         Days after ``start`` to consider.
 
@@ -560,21 +583,29 @@ def common_service_date(
             f"The feeds do not overlap: one ends on {earliest_end}, another starts on "
             f"{latest_start}"
         )
+
+    def running(first: dt.date, last: dt.date) -> pd.DataFrame:
+        candidates = [
+            first + dt.timedelta(days=d)
+            for d in range((last - first).days + 1)
+            if (first + dt.timedelta(days=d)).weekday() == weekday
+        ]
+        counts = pd.DataFrame(
+            [[len(services_on_date(calendar, d)) for calendar in calendars] for d in candidates],
+            index=candidates,
+            dtype=float,
+        )
+        return counts.loc[counts.gt(0).all(axis=1)]
+
     first = max(start or dt.date.today(), latest_start)
     if start is None and first > earliest_end:
         first = latest_start  # feeds of the past: their own dates
     last = min(first + dt.timedelta(days=horizon), earliest_end)
-    candidates = [
-        first + dt.timedelta(days=d)
-        for d in range((last - first).days + 1)
-        if (first + dt.timedelta(days=d)).weekday() == weekday
-    ]
-    counts = pd.DataFrame(
-        [[len(services_on_date(calendar, d)) for calendar in calendars] for d in candidates],
-        index=candidates,
-        dtype=float,
-    )
-    counts = counts.loc[counts.gt(0).all(axis=1)]
+    counts = running(first, last)
+    if counts.empty and start is None and first > latest_start:
+        # a feed ends within days, before the next such day: the latest days in common
+        first, last = max(latest_start, earliest_end - dt.timedelta(days=horizon)), earliest_end
+        counts = running(first, last).iloc[::-1]  # the most recent, of those as good
     if counts.empty:
         raise ValueError(
             f"No {WEEKDAYS[weekday]} between {first} and {last} on which every feed runs"
@@ -864,13 +895,16 @@ def _route_geometries(
     median_passing = per_stop.groupby(level="_variant").median()
     variants["freq"] = variants["_variant"].map(median_passing).fillna(0) / hours
     if "whole" in trips:
-        # the stops of the variant, in order: those of its longest pattern
-        longest = (
+        # the stops of the variant, in order: its pattern, when its trips share one; when
+        # they stop at different stops (A B D E and A C E on one line), none, and each stop
+        # is placed where it is nearest to the line
+        single = (
             trips.dropna(subset=["whole"])
             .groupby("_variant")["whole"]
-            .agg(lambda patterns: max(patterns, key=len))
+            .agg(lambda patterns: patterns.iloc[0] if patterns.nunique() == 1 else None)
+            .dropna()
         )
-        variants["pattern"] = variants["_variant"].map(longest.str.strip("|"))
+        variants["pattern"] = variants["_variant"].map(single.str.strip("|"))
     variants = variants.drop(columns="_variant")
     variants["geometry"] = variants["wkt"].map(load_wkt)
     return gpd.GeoDataFrame(variants.drop(columns="wkt"), geometry="geometry", crs="EPSG:4326")

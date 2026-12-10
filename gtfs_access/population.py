@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import urllib.parse
 import urllib.request
 import zipfile
@@ -101,10 +102,18 @@ def _rasterio():
 def _cells(raster_path: str, bounds, *, column: str = "population") -> gpd.GeoDataFrame:
     """The cells of a raster within ``bounds`` (in its CRS) with a value above 0, as squares."""
     rasterio = _rasterio()
-    from rasterio.windows import from_bounds
+    from rasterio.windows import Window, from_bounds
 
     with rasterio.open(raster_path) as raster:
-        window = from_bounds(*bounds, transform=raster.transform).round_offsets().round_lengths()
+        exact = from_bounds(*bounds, transform=raster.transform)
+        # every pixel the bounds touch, even in part: floor the start, ceil the end
+        col, row = math.floor(exact.col_off), math.floor(exact.row_off)
+        window = Window(
+            col,
+            row,
+            max(1, math.ceil(exact.col_off + exact.width) - col),
+            max(1, math.ceil(exact.row_off + exact.height) - row),
+        )
         values = raster.read(1, window=window, boundless=True, fill_value=0).astype(float)
         if raster.nodata is not None:
             values[values == raster.nodata] = 0.0
@@ -396,5 +405,7 @@ __all__ = [
     "ghsl_population",
     "ghsl_tiles",
     "istat_sections",
+    "istat_workplaces",
     "ons_output_areas",
+    "ons_workplace_population",
 ]

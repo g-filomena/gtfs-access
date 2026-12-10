@@ -18,7 +18,7 @@ from shapely.geometry.base import BaseGeometry
 
 from .sources import OSM_ATTRIBUTION, data_dir
 
-EDGE_COLUMNS = ["u", "v", "key", "length", "highway", "name", "geometry"]
+EDGE_COLUMNS = ["u", "v", "key", "length", "highway", "name", "wheelchair", "geometry"]
 # The public Overpass servers turn requests away when busy: try them in turn.
 OVERPASS_URLS = (
     "https://overpass-api.de/api",
@@ -37,17 +37,29 @@ def _osmnx(cache_folder: str | os.PathLike | None):
     ox.settings.use_cache = True
     ox.settings.cache_folder = str(Path(cache_folder) if cache_folder else data_dir() / "osm_cache")
     ox.settings.requests_timeout = max(ox.settings.requests_timeout, 600)
+    if "wheelchair" not in ox.settings.useful_tags_way:  # for step_free
+        ox.settings.useful_tags_way = [*ox.settings.useful_tags_way, "wheelchair"]
     return ox
 
 
+def _nothing_found(ox, error: Exception) -> bool:
+    empty = getattr(getattr(ox, "_errors", None), "InsufficientResponseError", None)
+    return empty is not None and isinstance(error, empty)
+
+
 def _with_retries(ox, request, attempts: int, wait: float = 30.0):
-    """Run an Overpass request, moving to the next server and waiting longer after each failure."""
+    """Run an Overpass request, moving to the next server and waiting longer after each failure.
+
+    An answer with nothing in it (OSMnx's ``InsufficientResponseError``) is not retried: the
+    servers would give it again.
+    """
+    attempts = max(1, int(attempts))
     for attempt in range(attempts):
         ox.settings.overpass_url = OVERPASS_URLS[attempt % len(OVERPASS_URLS)]
         try:
             return request()
         except Exception as error:  # OSMnx and requests raise several kinds
-            if attempt == attempts - 1:
+            if attempt == attempts - 1 or _nothing_found(ox, error):
                 raise
             warnings.warn(
                 f"{ox.settings.overpass_url}: {error.__class__.__name__}; retrying in {wait:.0f} s",
@@ -127,8 +139,10 @@ def walk_network(
     -------
     nodes, edges
         Undirected network: nodes with ``nodeID``; edges with ``u``, ``v``, ``key``,
-        ``length`` (metres), ``highway`` and ``name``. Both carry the OpenStreetMap
-        attribution in ``.attrs["attribution"]``.
+        ``length`` (metres), ``highway``, ``name`` and ``wheelchair`` (where tagged; see
+        :func:`step_free`). Both carry the OpenStreetMap attribution in
+        ``.attrs["attribution"]``. Where OSMnx merges ways with different tags into one
+        edge, their values are joined by ``;``.
     """
     if cache is not None and Path(cache).exists():
         nodes = gpd.read_file(cache, layer="nodes")
@@ -162,7 +176,7 @@ def walk_network(
         nodes = osm_nodes.reset_index().rename(columns={"osmid": "nodeID"})[["nodeID", "geometry"]]
         edges = osm_edges.reset_index()
         edges = edges[[column for column in EDGE_COLUMNS if column in edges.columns]].copy()
-        for column in ("highway", "name"):
+        for column in ("highway", "name", "wheelchair"):
             if column in edges.columns:
                 edges[column] = edges[column].map(_flatten)
         if cache is not None:
@@ -254,14 +268,21 @@ def osm_features(
     ``tags`` select them as in OSMnx, e.g. ``{"amenity": ["school", "hospital"]}`` or
     ``{"shop": True}``. Buildings and areas become a point inside them. The result keeps
     the columns of ``tags`` and ``keep``. ``area``, ``buffer``, ``cache`` and
-    ``attempts`` work as in ``walk_network``.
+    ``attempts`` work as in ``walk_network``. When nothing matches, the result is empty.
     """
     if cache is not None and Path(cache).exists():
         features = gpd.read_file(cache)
     else:
         ox = _osmnx(cache_folder)
         polygon = _polygon(area, buffer, crs)
-        found = _with_retries(ox, lambda: ox.features_from_polygon(polygon, tags=tags), attempts)
+        try:
+            found = _with_retries(
+                ox, lambda: ox.features_from_polygon(polygon, tags=tags), attempts
+            )
+        except Exception as error:
+            if not _nothing_found(ox, error):
+                raise
+            found = gpd.GeoDataFrame(geometry=gpd.GeoSeries([], crs="EPSG:4326"))
         found = found.reset_index()
         columns = [c for c in dict.fromkeys([*tags, *keep]) if c in found.columns]
         features = gpd.GeoDataFrame(
@@ -269,11 +290,10 @@ def osm_features(
             geometry=found.geometry.representative_point(),
             crs=found.crs,
         )
-        features = (
-            features.to_crs(crs)
-            if crs is not None
-            else features.to_crs(features.estimate_utm_crs())
-        )
+        if crs is None:  # the local UTM zone, of the area when nothing was found in it
+            located = features if len(features) else gpd.GeoSeries([polygon], crs=4326)
+            crs = located.estimate_utm_crs()
+        features = features.to_crs(crs)
         if cache is not None:
             Path(cache).parent.mkdir(parents=True, exist_ok=True)
             features.to_file(cache, driver="GPKG")

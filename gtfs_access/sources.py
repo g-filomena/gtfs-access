@@ -385,7 +385,8 @@ def _retryable(error: Exception) -> bool:
 
 def _download(url: str, path: Path, *, attempts: int = 3, wait: float = 10.0) -> None:
     """Download ``url`` to ``path`` through a temporary file, retrying transient failures."""
-    for attempt in range(max(1, attempts)):
+    attempts = max(1, int(attempts))
+    for attempt in range(attempts):
         tmp = None
         try:
             request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})

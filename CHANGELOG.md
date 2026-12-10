@@ -17,12 +17,14 @@
   destinations it reaches, so that people are not counted several times over.
 - Changed: `travel_times` and `isochrone_grid` place origins given as points on their nearest
   street, as `travel_time_matrix` does, rather than at the nearest node (`walking_speed`).
-  From the Duomo, the mean time over central Milan becomes 20.2 minutes with public
+  From the Duomo, the mean time over central Milan becomes 20.1 minutes with public
   transport and 33.7 on foot (19.4 and 34.0 from the nearest node).
 - New: `lorenz_curve`, `gini` and `palma_ratio`, weighted by population if given, and
   `zonal_summary`, which averages grid values over zones by area or population.
 - New: `osm_features` gets destinations from OpenStreetMap (schools, hospitals, shops) as
-  points.
+  points; with none in the area, an empty result, without retrying the servers.
+- The measures take a matrix of one departure: given one of several (with a `departure`
+  column), they raise an error rather than count each pair once per departure.
 - New: `timetable_travel_time_matrix` routes on the day's timetable rather than with
   expected waits: from each origin at every `step` minutes of a departure window, with walks
   and up to `max_rides` rides, it gives the median travel time (and other percentiles) to
@@ -30,7 +32,8 @@
   Conveyal's R5 instead, from an OpenStreetMap extract (`pip install gtfs-access[r5]`). On
   central Liverpool the two agree with a correlation of 0.99 and a median difference of 0.8
   minutes (`validation/liverpool_r5.py`). The trips of the day before count at their times
-  past midnight (a night bus at `25:10:00` leaves at 01:10). R5 takes feeds already read
+  past midnight (a night bus at `25:10:00` leaves at 01:10), and when the window runs past
+  midnight, those of the day after. A `window` of 0 routes the departure alone. R5 takes feeds already read
   too, written for it to an archive named by its contents (r5py keeps a copy of each file
   under its name). On central Milan, with ATM and Trenord, RAPTOR and R5 agree with a
   correlation of 0.99 and a median difference of 0.7 minutes (`validation/milano_r5.py`).
@@ -41,10 +44,15 @@
 - New: `timetable_travel_time_matrix` takes a list of departures (a profile through the
   day, with a `departure` column) and routes the origins in parallel (`n_jobs`).
 - New: `transfers.txt` is followed: transfers of type 3 are not allowed, and those of type
-  2 take at least their `min_transfer_time`.
+  2 take at least their `min_transfer_time`. Rows for some routes or trips only
+  (`from_route_id`, `to_trip_id`...) are left out, rather than applied to every journey.
 - New: `wheelchair=True` leaves out the stops (`wheelchair_boarding`, or their station's) and
   the trips (`wheelchair_accessible`) marked inaccessible; `"strict"` keeps only those marked
-  accessible.
+  accessible. Either walks without steps: `step_free` leaves out the ways tagged
+  `highway=steps` or `wheelchair=no`, and `walk_network` now keeps the `wheelchair` tag.
+- In the percentiles of `timetable_travel_time_matrix`, a time over `max_time` counts as not
+  reached, as with no route: one just over it, by a walk from the last stop, could pull a
+  percentile under it.
 
 ### PTAL
 
@@ -52,7 +60,11 @@
   it (`snap="street"`), as `travel_time_matrix` does; `snap="node"` keeps the nearest node,
   reached in a straight line. Over London, against TfL's grid, the correlation rises from
   0.88 to 0.89 and the same band from 54% to 56% of the points; the mean AI from 6.65 to
-  7.01 (TfL's: 8.60). All of London takes about four minutes rather than one.
+  7.01 (TfL's: 8.60).
+- `network_distances` searches, for each group of nearby sources, only the nodes within
+  `cutoff` in a straight line when the edges weigh their length, and no longer has SciPy
+  add the reverse edges at every batch: PTAL over all of London takes 30 seconds rather
+  than 40 (by nodes) or 460 (by streets), with the same results.
 - Fixed: with pandas 3, `compute_ptal` failed when no stop was within a walk of any point.
 
 ### Population
@@ -79,15 +91,17 @@
   departure (`expand_frequencies`), and a time window keeps the copies that fall in it.
 - New: times left blank at stops that are not timepoints are interpolated between the
   timed stops of the trip, by `shape_dist_traveled` when given
-  (`interpolate_stop_times`). Those stops lost their services before.
+  (`interpolate_stop_times`). Those stops lost their services before. A time window keeps
+  a trip with blank times whole, so that those near its edges are filled in too.
 - New: `validate_feed` lists what in a feed the analyses would miss or get wrong.
 - New: `write_feed` writes a feed back as a GTFS archive; the same feed always gives the
   same bytes.
 - New: `service_profile` (trips through the day, by mode or route, starting or in
   service) and `service_span` (first and last trip of each route).
 - New: `minutes_to_gtfs_time`.
-- Fixed: `common_service_date` failed with feeds that had all ended (an archive); it now
-  takes their own dates, and says when the feeds do not overlap.
+- Fixed: `common_service_date` failed with feeds that had all ended (an archive), and when
+  a feed ended before the next such weekday; it now takes their own dates, or the latest
+  weekday they share, and says when the feeds do not overlap.
 - Fixed: a `stops.txt` without `stop_name` raised a `KeyError`.
 
 ### Multiplex networks
@@ -101,7 +115,7 @@
 - Changed: the default walking speed of `build_multiplex` is 4.8 km/h, as in PTAL (it was
   4 km/h). In the multiplex notebook, the mean time from the Duomo over central Milan is
   19.4 minutes with public transport and 34.0 on foot (20.6 and 40.8 before); without the
-  metro, travel costs still rise by 34%.
+  metro, travel costs still rise by 31%.
 - `multiplex_centrality` counts the `degree` of a node in neighbours, whichever way the
   edges run.
 - Changed: `mode_resilience` and `resilience_by_edge_group` measure the path costs between
@@ -114,7 +128,8 @@
 - Fixed: a route variant (a short working, an express) also stopped at the stops of the
   route's other variants that lie along its line, where it does not call: in the ATM feed,
   9,578 segments for 7,831 calls in the morning peak. With its `pattern`, a variant stops
-  only at its own stops.
+  only at its own stops. When the trips of one shape call at different stops (A B D and
+  A C D), the variant has no single pattern, and keeps every stop of its trips.
 - `split_routes_at_stops` no longer builds the segments row by row: 1.6 seconds instead of 26
   for ATM's routes in the morning peak.
 - Fixed: a ride segment without a time (a route without duration) took its length in metres
@@ -126,7 +141,8 @@
 
 - Fixed: `build_route_stop_graph` ignored windows across midnight and trips after 24:00, and
   counted at a terminus the trips that end there as departures. Given a path, it reads only
-  the window (and the hour after it) of the feed.
+  the window (and the hour before and after it) of the feed, so that a vehicle that arrives
+  before the window and leaves in it counts.
 
 ### Maps
 
@@ -135,7 +151,9 @@
 
 ### Other
 
-- New: a command line, `gtfs-access` (`sources`, `fetch`, `validate`, `profile`, `ptal`).
+- New: a command line, `gtfs-access` (`sources`, `fetch`, `validate`, `profile`, `ptal`,
+  and on the timetable `access`, `isochrone` and `itinerary`). `access` routes up to its
+  widest threshold, unless `--max-time` says otherwise.
 - `fetch` retries downloads that fail on the network or the server's side, and leaves no
   partial file behind.
 - `gtfs_time_to_minutes` parses each distinct time once: reading a feed with a time window

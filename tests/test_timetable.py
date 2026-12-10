@@ -27,7 +27,7 @@ def _network():
         crs=CRS,
     )
     edges = gpd.GeoDataFrame(
-        {"u": np.arange(len(xs) - 1), "v": np.arange(1, len(xs))},
+        {"u": np.arange(len(xs) - 1), "v": np.arange(1, len(xs)), "highway": "footway"},
         geometry=[
             LineString([(X0 + a, Y0), (X0 + b, Y0)]) for a, b in zip(xs[:-1], xs[1:], strict=True)
         ],
@@ -224,6 +224,28 @@ def test_the_trips_of_the_day_before_run_past_midnight():
     assert later.loc[("A", "C"), "time"] == pytest.approx(50)  # gone: 4 km on foot
 
 
+def test_a_late_window_takes_the_trips_of_the_day_after(tmp_path):
+    feed = _feed({"EARLY": ("E", [("A", "00:20:00"), ("C", "00:26:00")])})
+    weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+    tomorrow = weekdays[(DATE + dt.timedelta(days=1)).weekday()]
+    for day in weekdays:
+        feed["calendar"][day] = int(day == tomorrow)  # it runs on the day after only
+    path = ga.write_feed(feed, tmp_path / "early.zip")
+    for source in (feed, path):  # read whole, or read for the window
+        timetable = _timetable(source, start="23:30:00", end="25:30:00")
+        matrix = ga.timetable_travel_time_matrix(
+            timetable,
+            None,
+            None,
+            _places("A"),
+            _places("C"),
+            departure="24:10:00",
+            window=1,
+            board_slack=0,
+        ).set_index(["origin", "destination"])
+        assert matrix.loc[("A", "C"), "time"] == pytest.approx(16)  # 10' wait, 6' riding
+
+
 def test_write_feed_reads_back(tmp_path):
     feed = _feed({"T": ("R", [("A", "08:00:00"), ("B", "08:04:00"), ("C", "08:09:00")])})
     feed["stop_times"]["stop_sequence"] = feed["stop_times"]["stop_sequence"].astype(float)
@@ -273,6 +295,42 @@ def test_several_departures_through_the_day():
     times = matrix.set_index("departure")["time"]
     assert times["08:00:00"] == pytest.approx(10)
     assert times["08:05:00"] == pytest.approx(15)  # waits for the 08:10
+    # the measures take one departure at a time: the copies of each pair would add up
+    with pytest.raises(ValueError, match="several departures"):
+        ga.cumulative_opportunities(matrix, thresholds=(20,))
+    with pytest.raises(ValueError, match="several departures"):
+        ga.floating_catchment(
+            matrix,
+            _places("C").assign(supply=1),
+            _places("A").assign(people=1),
+            supply="supply",
+            demand="people",
+            threshold=20,
+        )
+    each = {
+        departure: ga.cumulative_opportunities(hour, thresholds=(20,))["within_20"].sum()
+        for departure, hour in matrix.groupby("departure")
+    }
+    assert each == {"08:00:00": 1, "08:05:00": 1}
+
+
+def test_a_window_of_zero_times_the_departure_alone():
+    timetable = _timetable(_transfer_feed())
+    matrix = ga.timetable_travel_time_matrix(
+        timetable,
+        None,
+        None,
+        _places("A"),
+        _places("C"),
+        departure="08:00:00",
+        window=0,
+        board_slack=0,
+    ).set_index(["origin", "destination"])
+    assert matrix.loc[("A", "C"), "time"] == pytest.approx(10)
+    with pytest.raises(ValueError, match="step"):
+        ga.timetable_travel_time_matrix(
+            timetable, None, None, _places("A"), _places("C"), window=5, step=0
+        )
 
 
 def test_the_itinerary_behind_a_travel_time():
@@ -320,6 +378,9 @@ def _changing_feed(transfer=None):
         (None, 10),  # 50 m on foot, in time for the 08:07
         ({"transfer_type": [2], "min_transfer_time": [600]}, 20),  # 10 minutes: the 08:17
         ({"transfer_type": [3], "min_transfer_time": [None]}, 29),  # no change: walk on
+        # for some routes only: not for every journey, so the walk stands
+        ({"transfer_type": [3], "from_route_id": ["R9"], "to_route_id": ["R2"]}, 10),
+        ({"transfer_type": [3], "from_trip_id": ["XX"], "to_trip_id": [""]}, 10),
     ],
 )
 def test_transfers_txt(transfer, minutes):
@@ -373,3 +434,44 @@ def test_isochrones_on_the_timetable_and_parallel_chunks():
         timetable, None, None, places, places, window=5, chunk_size=1, n_jobs=3
     )
     pd.testing.assert_frame_equal(one, many)
+
+
+def test_step_free_leaves_out_steps_and_ways_tagged_no():
+    _, edges = _network()
+    edges["highway"] = "footway"
+    edges["wheelchair"] = None
+    edges.loc[3, "highway"] = "steps"
+    edges.loc[4, "highway"] = "footway;steps"  # ways merged into one edge
+    edges.loc[5, "wheelchair"] = "no"
+    edges.loc[6, "wheelchair"] = "limited"
+    edges.loc[7, "highway"] = "stepsandmore"  # not steps
+    kept = ga.step_free(edges)
+    assert sorted(set(edges.index) - set(kept.index)) == [3, 4, 5]
+    assert ga.step_free(edges[["u", "v", "geometry"]]).equals(edges[["u", "v", "geometry"]])
+
+
+def test_wheelchair_routing_walks_without_steps():
+    nodes, edges = _network()
+    edges["highway"] = "footway"
+    edges.loc[20, "highway"] = "steps"  # 2000-2100 m, next to B
+    timetable = ga.prepare_timetable(
+        [_transfer_feed()],
+        nodes,
+        edges,
+        date=DATE,
+        start="07:00:00",
+        end="10:00:00",
+        wheelchair=True,
+    )
+    assert 20 not in timetable.edges.index and 20 not in timetable.streets.index
+    nodes, edges = _network()
+    with pytest.warns(UserWarning, match="no 'highway' column"):
+        ga.prepare_timetable(
+            [_transfer_feed()],
+            nodes,
+            edges.drop(columns="highway"),
+            date=DATE,
+            start="07:00:00",
+            end="10:00:00",
+            wheelchair=True,
+        )

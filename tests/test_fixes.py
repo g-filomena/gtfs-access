@@ -77,6 +77,30 @@ def test_blank_times_are_interpolated(tmp_path):
     assert filled["arrival_time"].tolist() == ["08:00:00", "08:01:00", "08:07:00", "08:09:00"]
 
 
+@pytest.mark.parametrize("chunk_rows", [1_000_000, 1])
+def test_blank_times_at_the_edges_of_a_window_are_interpolated(tmp_path, monkeypatch, chunk_rows):
+    # the blanks at 08:00 and 08:10 lie between a timed stop before the window and one in it
+    monkeypatch.setattr(ga.gtfs, "_CHUNK_ROWS", chunk_rows)
+    stops = "stop_id,stop_name,stop_lat,stop_lon\n" + "".join(
+        f"S{i},S{i},45.4{i},9.18\n" for i in range(6)
+    )
+    rows = ["07:50:00", "", "", "08:20:00", "", "08:40:00"]
+    path = _feed(
+        tmp_path / "edges",
+        "".join(f"T,{time},{time},S{i},{i + 1}\n" for i, time in enumerate(rows)),
+        stops=stops,
+    )
+    feed = ga.read_feed(path, time_window=("08:00:00", "09:00:00"))
+    times = feed["stop_times"].set_index("stop_id")["arrival_time"].to_dict()
+    assert times == {
+        "S1": "08:00:00",
+        "S2": "08:10:00",
+        "S3": "08:20:00",
+        "S4": "08:30:00",
+        "S5": "08:40:00",
+    }
+
+
 def test_minutes_to_gtfs_time():
     assert ga.minutes_to_gtfs_time(25 * 60 + 10.5) == "25:10:30"
     assert ga.minutes_to_gtfs_time(pd.Series([0.0, np.nan])).tolist()[0] == "00:00:00"
@@ -100,6 +124,16 @@ def test_common_service_date_for_past_and_disjoint_feeds():
     assert ga.common_service_date([old]) == dt.date(2015, 1, 7)
     with pytest.raises(ValueError, match="do not overlap"):
         ga.common_service_date([old, calendar("20160101", "20160301")])
+    # a feed that ends tomorrow, before the next such weekday: the last one it ran
+    today = dt.date.today()
+    weekday = (today.weekday() + 3) % 7
+    ending = calendar(
+        f"{today - dt.timedelta(days=30):%Y%m%d}", f"{today + dt.timedelta(days=1):%Y%m%d}"
+    )
+    later = calendar(
+        f"{today - dt.timedelta(days=10):%Y%m%d}", f"{today + dt.timedelta(days=90):%Y%m%d}"
+    )
+    assert ga.common_service_date([ending, later], weekday) == today - dt.timedelta(days=4)
 
 
 def test_stops_without_names(tmp_path):
@@ -223,6 +257,18 @@ def test_route_stop_graph_across_midnight(tmp_path):
     assert supply.stops.set_index("stop_id").loc["A", "dep_per_hour"] == pytest.approx(1 / 1.5)
 
 
+def test_route_stop_graph_counts_a_vehicle_that_waits_into_the_window(tmp_path):
+    path = _feed(
+        tmp_path / "dwell",
+        "T,08:14:00,08:16:00,A,1\nT,08:20:00,08:20:00,B,2\n",
+    )
+    supply = ga.build_route_stop_graph(
+        path, CRS, date=dt.date(2026, 12, 9), window=("08:15:00", "09:15:00")
+    )
+    assert len(supply.rides) == 1  # it arrives at A before 08:15 and leaves after
+    assert supply.rides["time"].iloc[0] == pytest.approx(4)
+
+
 def test_fetch_retries_and_leaves_no_partial_file(tmp_path, monkeypatch):
     from gtfs_access import sources
 
@@ -250,6 +296,16 @@ def test_fetch_retries_and_leaves_no_partial_file(tmp_path, monkeypatch):
     path = ga.fetch(source, tmp_path)
     assert path.read_bytes() == b"data" and len(calls) == 2
     assert not list(tmp_path.glob("*.part"))
+    # with no attempts left, a failure is still a failure
+    calls.clear()
+    monkeypatch.setattr(
+        sources.urllib.request,
+        "urlopen",
+        lambda request, timeout: (_ for _ in ()).throw(urllib.error.URLError("down")),
+    )
+    with pytest.raises(urllib.error.URLError):
+        sources._download(source.url, tmp_path / "other.bin", attempts=0)
+    assert not (tmp_path / "other.bin").exists()
 
 
 def test_route_serving_a_stop_twice_keeps_every_call():
@@ -280,3 +336,55 @@ def test_load_feeds_gives_the_pattern_of_each_route(tmp_path):
     )
     routes, _ = ga.load_feeds([path], crs=CRS, time_window=("08:00:00", "09:00:00"))
     assert routes["pattern"].tolist() == ["A|B|C"]
+
+
+def test_trips_of_one_shape_stopping_at_different_stops_keep_all_of_them(tmp_path):
+    stops = "stop_id,stop_name,stop_lat,stop_lon\n" + "".join(
+        f"{name},{name},{45.46 + 0.01 * i:.2f},9.18\n" for i, name in enumerate("ABCD")
+    )
+    path = _feed(
+        tmp_path / "variants",
+        "T1,08:00:00,08:00:00,A,1\nT1,08:05:00,08:05:00,B,2\nT1,08:15:00,08:15:00,D,3\n"
+        "T2,08:20:00,08:20:00,A,1\nT2,08:30:00,08:30:00,C,2\nT2,08:35:00,08:35:00,D,3\n",
+        {
+            "trips.txt": "route_id,service_id,trip_id,direction_id,shape_id\n"
+            "M,S,T1,0,SH\nM,S,T2,0,SH\n",
+            "shapes.txt": "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n"
+            "SH,45.455,9.18,1\nSH,45.495,9.18,2\n",
+        },
+        stops=stops,
+    )
+    routes, route_stops = ga.load_feeds([path], crs=CRS, time_window=("08:00:00", "09:00:00"))
+    assert len(routes) == 1 and pd.isna(routes["pattern"].iloc[0])  # A B D and A C D
+    segments = ga.split_routes_at_stops(routes, route_stops)
+    assert segments["from_stop"].tolist() == ["A", "B", "C"]
+    assert segments["to_stop"].tolist() == ["B", "C", "D"]
+
+
+def test_osm_features_with_no_match_are_empty_at_once(monkeypatch):
+    import types
+
+    from gtfs_access import osm
+
+    class Empty(Exception):
+        pass
+
+    calls = []
+
+    def features_from_polygon(polygon, tags):
+        calls.append(tags)
+        raise Empty("No matching features")
+
+    fake = types.SimpleNamespace(
+        _errors=types.SimpleNamespace(InsufficientResponseError=Empty),
+        settings=types.SimpleNamespace(overpass_url=None),
+        features_from_polygon=features_from_polygon,
+    )
+    monkeypatch.setattr(osm, "_osmnx", lambda folder: fake)
+    monkeypatch.setattr(osm.time, "sleep", lambda seconds: pytest.fail("it waited"))
+    area = gpd.GeoSeries([Point(9.18, 45.46).buffer(0.01)], crs=4326)
+    found = ga.osm_features(area, {"amenity": "nothing"}, CRS)
+    assert found.empty and found.crs == CRS and len(calls) == 1
+    assert ga.osm_features(area, {"amenity": "nothing"}).crs == CRS  # its UTM zone
+    with pytest.raises(Empty):  # at least one attempt, whatever attempts says
+        osm._with_retries(fake, lambda: features_from_polygon(None, None), attempts=0)

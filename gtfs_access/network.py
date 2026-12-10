@@ -191,8 +191,77 @@ def _distance_matrix(u, v, weights, one_way, n: int, *, reverse: bool = False):
         a, b, w = np.minimum(u, v), np.maximum(u, v), weights
     pairs = pd.DataFrame({"a": a, "b": b, "w": w}).groupby(["a", "b"], as_index=False)["w"].min()
     pairs["w"] = pairs["w"].clip(lower=1e-9)
+    if not directed:  # both ways in the matrix: SciPy would add the transpose at every call
+        pairs = pd.concat(
+            [pairs, pairs.loc[pairs["a"] != pairs["b"]].rename(columns={"a": "b", "b": "a"})]
+        )
     matrix = coo_matrix((pairs["w"], (pairs["a"], pairs["b"])), shape=(n, n)).tocsr()
     return matrix, directed
+
+
+def step_free(edges_gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+    """The edges a wheelchair can use, as far as OpenStreetMap tells: without steps.
+
+    Leaves out the edges with ``highway`` ``steps`` and those tagged ``wheelchair=no``,
+    including the edges that merge such a way with others (``"footway;steps"``). Other edges
+    are kept: OpenStreetMap seldom tags kerbs, slopes or surfaces, and an untagged path is
+    taken as usable. Networks from :func:`walk_network` carry both columns (``wheelchair``
+    since 0.7: older caches have ``highway`` only); without either, the edges are returned
+    as they are.
+    """
+    keep = pd.Series(True, index=edges_gdf.index)
+    for column, value in (("highway", "steps"), ("wheelchair", "no")):
+        if column in edges_gdf.columns:
+            values = edges_gdf[column].astype("string").fillna("")
+            keep &= ~values.str.contains(rf"(?:^|;)\s*{value}\s*(?:;|$)", regex=True)
+    return edges_gdf.loc[keep.to_numpy()]
+
+
+_LOCAL_FROM = 20_000  # nodes: below this, every source searches the whole graph
+
+
+def _batches(nodes_gdf, weight, cutoff: float, sources: np.ndarray, batch_size: int):
+    """Batches of sources, each with the nodes it can reach (``None``: all of them).
+
+    SciPy's Dijkstra spends time on every node of the graph for every source. When the
+    edges weigh their length, a node within ``cutoff`` along the network is also within
+    ``cutoff`` in a straight line: the sources are grouped on a grid of ``cutoff`` cells,
+    and each group searches only the nodes of its cell and of the eight around it.
+    """
+    n = len(nodes_gdf)
+    whole = n < _LOCAL_FROM or weight is not None or not np.isfinite(cutoff) or cutoff <= 0
+    if not whole:
+        geometry = nodes_gdf.geometry
+        whole = not (geometry.geom_type == "Point").all()
+    if whole:
+        for start in range(0, len(sources), batch_size):
+            yield None, sources[start : start + batch_size]
+        return
+    xy = np.column_stack([geometry.x, geometry.y])
+    if not np.isfinite(xy).all():  # empty points: no place on the grid
+        for start in range(0, len(sources), batch_size):
+            yield None, sources[start : start + batch_size]
+        return
+    size = float(cutoff) * 1.001 + 1.0  # a margin for edges a little shorter than their chord
+    cells = np.floor(xy / size).astype(np.int64)
+    span = cells.max(axis=0) - cells.min(axis=0) + 3
+    if span[0] * span[1] <= 9:  # the whole network is within reach anyway
+        for start in range(0, len(sources), batch_size):
+            yield None, sources[start : start + batch_size]
+        return
+    lowest = cells.min(axis=0) - 1
+    key = (cells[:, 0] - lowest[0]) * span[1] + (cells[:, 1] - lowest[1])
+    order = np.argsort(key, kind="stable")
+    keys_sorted = key[order]
+    source_keys = key[sources]
+    for cell in np.unique(source_keys):
+        around = np.array([cell + dx * span[1] + dy for dx in (-1, 0, 1) for dy in (-1, 0, 1)])
+        first = np.searchsorted(keys_sorted, around, side="left")
+        last = np.searchsorted(keys_sorted, around, side="right")
+        nodes_here = np.sort(np.concatenate([order[a:b] for a, b in zip(first, last, strict=True)]))
+        here = sources[source_keys == cell]
+        for start in range(0, len(here), max(batch_size, 256)):
+            yield nodes_here, here[start : start + max(batch_size, 256)]
 
 
 def network_distances(
@@ -251,14 +320,20 @@ def network_distances(
     if target_positions is not None:
         target_positions = target_positions[target_positions >= 0]
 
+    wanted = None
+    if target_positions is not None:
+        wanted = np.zeros(len(ids), dtype=bool)
+        wanted[target_positions] = True
     frames = []
-    for start in range(0, len(source_positions), batch_size):
-        batch = source_positions[start : start + batch_size]
-        distances = dijkstra(matrix, directed=directed, indices=batch, limit=cutoff)
-        if target_positions is not None:
-            distances = distances[:, target_positions]
-        rows, cols = np.nonzero(np.isfinite(distances))
-        target_index = cols if target_positions is None else target_positions[cols]
+    for nodes_here, batch in _batches(nodes_gdf, weight, cutoff, source_positions, batch_size):
+        graph = matrix if nodes_here is None else matrix[nodes_here][:, nodes_here]
+        indices = batch if nodes_here is None else np.searchsorted(nodes_here, batch)
+        distances = dijkstra(graph, directed=True, indices=indices, limit=cutoff)
+        reached = np.isfinite(distances)
+        if wanted is not None:
+            reached &= wanted if nodes_here is None else wanted[nodes_here]
+        rows, cols = np.nonzero(reached)
+        target_index = cols if nodes_here is None else nodes_here[cols]
         frames.append(
             pd.DataFrame(
                 {
@@ -414,15 +489,20 @@ def _walks(nodes, edges, start: pd.DataFrame, end: pd.DataFrame, metres: float, 
     start = start.loc[start["off"].le(metres)]
     end = end.loc[end["off"].le(metres)]
     start_ends, end_ends = _ends(start), _ends(end)
+    start_nodes, end_nodes = start_ends["node"].unique(), end_ends["node"].unique()
+    # the walks run both ways: from the side with fewer street ends, Dijkstra's cost
+    backwards = len(end_nodes) < len(start_nodes)
     reach = network_distances(
         nodes,
         edges,
-        start_ends["node"].unique(),
+        end_nodes if backwards else start_nodes,
         cutoff=metres,
-        targets=end_ends["node"].unique(),
+        targets=start_nodes if backwards else end_nodes,
         node_id=node_id,
         oneway=None,
     )
+    if backwards:
+        reach = reach.rename(columns={"source": "target", "target": "source"})
     pairs = start_ends.merge(reach, left_on="node", right_on="source").merge(
         end_ends, left_on="target", right_on="node", suffixes=("_a", "_b")
     )

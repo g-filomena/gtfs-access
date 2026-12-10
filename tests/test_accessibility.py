@@ -152,6 +152,9 @@ def test_service_profile_and_span(tmp_path):
     span = ga.service_span(path, date).set_index("route_id")
     assert span.loc["M1", "first"] == "06:50:00" and span.loc["M1", "last"] == "08:10:00"
     assert span.loc["B9", "span"] == pytest.approx(0.5)
+    # a day without service: empty profiles, not an error
+    for in_service in (False, True):
+        assert ga.service_profile(path, dt.date(2030, 1, 2), in_service=in_service).empty
 
 
 def test_validate_feed(tmp_path):
@@ -165,6 +168,11 @@ def test_validate_feed(tmp_path):
     assert issues["severity"].iloc[0] == "error"
     late = ga.validate_feed(path, today=dt.date(2027, 6, 1))
     assert "the feed ended on 2026-12-31" in set(late["issue"])
+    # a required column missing is reported, not a KeyError
+    feed = ga.read_feed(path)
+    for table, column in (("trips", "route_id"), ("stop_times", "stop_sequence")):
+        broken = {**feed, table: feed[table].drop(columns=column)}
+        assert f"no {column} column" in set(ga.validate_feed(broken)["issue"])
 
 
 def test_cli_validate_and_profile(tmp_path, capsys):

@@ -114,9 +114,20 @@ def travel_time_matrix(
     )
 
 
+def _one_departure(matrix: pd.DataFrame) -> None:
+    """A matrix of several departures has each pair once per departure: measure each apart."""
+    if "departure" in matrix and matrix["departure"].nunique() > 1:
+        raise ValueError(
+            "the matrix has several departures: measure each one apart, as in "
+            "matrix.groupby('departure').apply(...) or for each group of "
+            "matrix.groupby('departure')"
+        )
+
+
 def _weights(
     matrix: pd.DataFrame, destinations: gpd.GeoDataFrame | None, opportunities: str | None
 ) -> pd.Series:
+    _one_departure(matrix)
     if opportunities is None:
         return pd.Series(1.0, index=matrix.index)
     if destinations is None or opportunities not in destinations:
@@ -263,6 +274,7 @@ def floating_catchment(
     for frame, column in ((destinations, supply), (origins, demand)):
         if column not in frame:
             raise KeyError(f"{column!r} not found")
+    _one_departure(matrix)
     time = matrix["time"]
     if threshold is not None:
         weight = time.le(threshold).astype(float)
