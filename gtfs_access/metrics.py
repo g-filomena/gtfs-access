@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+import re
 from collections.abc import Iterable, Sequence
 
 import geopandas as gpd
@@ -12,7 +13,8 @@ import pandas as pd
 
 from .network import _present
 
-_NETWORKX_VERSION = tuple(int(part) for part in nx.__version__.split(".")[:2])
+# the leading numbers of the version: pre-releases and builds such as "3.5rc0" too
+_NETWORKX_VERSION = tuple(int(part) for part in re.findall(r"\d+", nx.__version__)[:2])
 
 
 def multiplex_to_graph(

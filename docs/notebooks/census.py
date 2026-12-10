@@ -20,8 +20,10 @@ file next to your own notebook to use them too.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -242,12 +244,15 @@ SOURCES: dict[str, DataSource] = {
             url="https://www.insee.fr/fr/statistiques/fichier/8735162/"
             "Filosofi2021_carreaux_200m_csv.zip",
             coverage="Residents, households, households in poverty and incomes on the 200 m "
-            "grid of France (EPSG:3035), metropolitan France, Martinique and La Réunion",
+            "grid of France, metropolitan France (EPSG:3035), Martinique and La Réunion; "
+            "insee_grid reads metropolitan France",
         ),
         SIRENE_SOURCE,
     ]
 }
-"""The census files these helpers read, by key: pass them to ``gtfs_access.fetch``."""
+"""The census files these helpers read, by key. Pass the sources themselves to
+``gtfs_access.fetch`` and ``gtfs_access.sources_table`` (``fetch(SOURCES[key])``): their keys
+are not in the package's own ``SOURCES``."""
 
 
 def _area(area) -> gpd.GeoSeries:
@@ -489,9 +494,16 @@ def insee_grid(area, crs=None, *, folder=None) -> gpd.GeoDataFrame:
     by age), in ``crs`` (ETRS89-LAEA, EPSG:3035, by default). The cells with fewer than 11
     households carry values imputed from their neighbours (``i_est_200`` 1). The file is
     about 90 MB, for all of metropolitan France.
+
+    Only metropolitan France is read: Martinique and La Réunion, in the same file, have grids
+    of their own, in other projections. An area outside metropolitan France raises
+    ValueError rather than give no one.
     """
     area = _area(area)
     west, south, east, north = area.to_crs(3035).total_bounds
+    # metropolitan France and Corsica, in ETRS89-LAEA, with a margin
+    if west > 4_300_000 or east < 3_150_000 or south > 3_200_000 or north < 2_000_000:
+        raise ValueError("insee_grid reads metropolitan France only, and the area lies outside it")
     source = SOURCES["insee_filosofi_2021"]
     path = fetch(source, folder)
     frames = []
@@ -555,22 +567,30 @@ def sirene_workplaces(area, crs=None, *, folder=None) -> gpd.GeoDataFrame:
                 with urllib.request.urlopen(request, timeout=600) as response:
                     partial.write_bytes(response.read())
                 break
-            except OSError as error:
-                if attempt == 2:
+            except (OSError, http.client.HTTPException) as error:
+                # a refused query (4xx, other than too many requests) fails the same way again
+                refused = isinstance(error, urllib.error.HTTPError) and (
+                    400 <= error.code < 500 and error.code != 429
+                )
+                if refused or attempt == 2:
                     raise RuntimeError(f"could not read Sirene: {error}") from error
                 time.sleep(10 * 2**attempt)
         partial.replace(path)
         write_record(SIRENE_SOURCE, path, url)
-    table = pd.read_csv(path, sep=";", encoding="utf-8-sig").dropna(subset=["geolocetablissement"])
-    lat_lon = table["geolocetablissement"].str.split(",", expand=True).astype(float)
+    table = pd.read_csv(path, sep=";", encoding="utf-8-sig", dtype={"geolocetablissement": str})
+    table = table.dropna(subset=["geolocetablissement"])
+    if table.empty:  # no establishment with employees, or none with a position
+        lat_lon = pd.DataFrame({0: pd.Series(dtype=float), 1: pd.Series(dtype=float)})
+    else:
+        lat_lon = table["geolocetablissement"].str.split(",", n=1, expand=True).astype(float)
     band = table["trancheeffectifsetablissementtriable"].astype(int)
     places = gpd.GeoDataFrame(
         {
-            "workers": band.map(SIRENE_EMPLOYEES).fillna(0.0),
+            "workers": band.map(SIRENE_EMPLOYEES).fillna(0.0).astype(float),
             "band": band,
-            "section": table["sectionetablissement"],
+            "section": table["sectionetablissement"].astype(object),
         },
-        geometry=gpd.points_from_xy(lat_lon[1], lat_lon[0]),
+        geometry=gpd.points_from_xy(lat_lon[1].to_numpy(), lat_lon[0].to_numpy()),
         crs=4326,
     )
     return _finish(places, area, crs, SIRENE_SOURCE.attribution)

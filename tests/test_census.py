@@ -243,3 +243,76 @@ def test_sirene_workplaces_count_the_middle_of_each_band(tmp_path, monkeypatch):
     again = census.sirene_workplaces(area, folder=tmp_path)
     assert len(asked) == 1 and len(again) == 2
     assert list(tmp_path.glob("insee_sirene_*.csv.source.json"))
+
+
+class _Answer(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+def test_sirene_workplaces_with_no_employer(tmp_path, monkeypatch):
+    header = "trancheeffectifsetablissementtriable;sectionetablissement;geolocetablissement\n"
+    monkeypatch.setattr(
+        census.urllib.request, "urlopen", lambda request, timeout: _Answer(header.encode())
+    )
+    area = gpd.GeoSeries([box(6.0, 45.0, 6.01, 45.01)], crs=4326)
+    places = census.sirene_workplaces(area, folder=tmp_path)
+    assert places.empty and {"workers", "band", "section"} <= set(places.columns)
+    assert places["workers"].sum() == 0
+
+
+def test_sirene_refused_query_is_not_retried(tmp_path, monkeypatch):
+    import http.client
+    import urllib.error
+
+    calls = []
+
+    def refused(request, timeout):
+        calls.append(1)
+        raise urllib.error.HTTPError(request.full_url, 400, "Bad Request", {}, None)
+
+    monkeypatch.setattr(census.urllib.request, "urlopen", refused)
+    monkeypatch.setattr(census.time, "sleep", lambda seconds: None)
+    area = gpd.GeoSeries([box(6.0, 45.0, 6.01, 45.01)], crs=4326)
+    with pytest.raises(RuntimeError, match="could not read Sirene"):
+        census.sirene_workplaces(area, folder=tmp_path)
+    assert len(calls) == 1
+
+    answer = (
+        b"trancheeffectifsetablissementtriable;sectionetablissement;geolocetablissement\n"
+        b"1;Commerce;45.005, 6.005\n"
+    )
+    calls.clear()
+
+    def cut_once(request, timeout):
+        calls.append(1)
+        if len(calls) == 1:
+            raise http.client.IncompleteRead(b"1;Com")
+        return _Answer(answer)
+
+    monkeypatch.setattr(census.urllib.request, "urlopen", cut_once)
+    places = census.sirene_workplaces(area, folder=tmp_path)
+    assert len(calls) == 2 and places["workers"].tolist() == [1.5]
+
+
+def test_insee_grid_reads_metropolitan_france_only(tmp_path):
+    reunion = gpd.GeoSeries([box(55.4, -21.0, 55.5, -20.9)], crs=4326)
+    with pytest.raises(ValueError, match="metropolitan France"):
+        census.insee_grid(reunion, folder=tmp_path)
+
+
+def test_networkx_pre_release_versions_import(monkeypatch):
+    import importlib
+
+    import networkx as nx
+
+    import gtfs_access.metrics as metrics
+
+    for version, expected in (("3.5rc0", (3, 5)), ("3.6rc0.dev0", (3, 6)), ("3.4.2", (3, 4))):
+        monkeypatch.setattr(nx, "__version__", version)
+        assert importlib.reload(metrics)._NETWORKX_VERSION == expected
+    monkeypatch.undo()
+    importlib.reload(metrics)
