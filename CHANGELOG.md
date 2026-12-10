@@ -78,11 +78,15 @@
   cells of a grid, in proportion to their overlap.
 - The census itself is read in the notebooks, not in the package: each country publishes it
   in its own way, and the services change. `docs/notebooks/census.py` reads Italy's census
-  sections (ISTAT: residents 2021, workers 2011) and the Output Areas of England and Wales
-  (ONS, Census 2021: residents and workers) for the examples.
+  sections (ISTAT: residents 2021, workers 2011), the Output Areas of England and Wales
+  (ONS, Census 2021: residents and workers), and France's 200 m grid of residents and
+  incomes (INSEE, Filosofi 2021) and establishments with their employees (INSEE, Sirene)
+  for the examples.
 
 ### Feeds
 
+- New sources: `grenoble_m_reso` (the trams and buses of Grenoble, with the step-free
+  access of stops and vehicles) and `sncf_france` (every TGV, Intercités and TER train).
 - New: `frequencies.txt` is read. Its trips run every few minutes between two times and
   were counted once; `read_feed` and `feed_to_gdfs` now turn each into one trip per
   departure (`expand_frequencies`), and a time window keeps the copies that fall in it.
@@ -162,7 +166,10 @@
   takes half as long (20 seconds instead of 42 for ATM and Trenord).
 - Tests run on Linux, Windows and macOS on GitHub Actions; a job compares RAPTOR with R5 on
   a small feed and street, and the notebooks are checked for functions that no longer exist
-  (and run once a month, `notebooks.yml`).
+  (and run once a month, each in its own job, `notebooks.yml`).
+- Notebooks: jobs within reach over the whole Liverpool City Region, by borough too; and a
+  new one on Grenoble, for all residents and for households in poverty, on foot and by
+  wheelchair.
 
 ## 0.6.0
 
