@@ -38,6 +38,7 @@ made from OpenStreetMap must credit its contributors: ``OSM_ATTRIBUTION``.
    walk_network
    osm_boundary
    osm_stations
+   osm_features
 
 National Rail timetables
 ------------------------
@@ -56,14 +57,19 @@ GTFS feeds
 
 Read feeds, choose the services of a day and the trips of a time window, and turn them into
 routes and stops with their frequency. ``PTAL_AM_PEAK`` is TfL's AM peak window,
-08:15–09:15.
+08:15–09:15. Reading a feed fills the times left blank at stops that are not timepoints, and
+turns the trips of ``frequencies.txt`` into one trip per departure.
 
 .. autosummary::
    :toctree: api/
 
    load_feeds
    read_feed
+   write_feed
+   validate_feed
    feed_to_gdfs
+   interpolate_stop_times
+   expand_frequencies
    services_for_weekday
    services_on_date
    busiest_service_date
@@ -74,6 +80,7 @@ routes and stops with their frequency. ``PTAL_AM_PEAK`` is TfL's AM peak window,
    stop_frequencies
    split_routes_at_stops
    gtfs_time_to_minutes
+   minutes_to_gtfs_time
    window_hours
 
 Modes
@@ -132,6 +139,8 @@ Service supply and corridors
 
    build_route_stop_graph
    TransitSupply
+   service_profile
+   service_span
    route_frequency_on
    segment_transects
    desire_lines
@@ -144,6 +153,7 @@ Walking networks
 
    assign_nearest_node
    network_distances
+   step_free
    gdfs_to_multigraph
 
 Multiplex networks
@@ -157,6 +167,65 @@ Multiplex networks
    travel_times
    isochrone_grid
    plot_multiplex_network
+
+Accessibility to opportunities
+------------------------------
+
+Jobs, schools or shops reachable from each place, on a multiplex network or on foot.
+
+.. autosummary::
+   :toctree: api/
+
+   travel_time_matrix
+   timetable_travel_time_matrix
+   cumulative_opportunities
+   gravity_accessibility
+   nearest_opportunity
+   floating_catchment
+
+``travel_time_matrix`` routes on a multiplex network, with expected waits;
+``timetable_travel_time_matrix`` follows the day's timetable with RAPTOR, or with R5 through
+r5py (``pip install gtfs-access[r5]``), at every departure of a window.
+
+On the timetable
+----------------
+
+``prepare_timetable`` reads the feeds and places the stops on the walking network once; the
+matrices, itineraries and isochrones then route on it at any time of its span.
+
+.. autosummary::
+   :toctree: api/
+
+   prepare_timetable
+   Timetable
+   timetable_itinerary
+   timetable_isochrone_grid
+
+Population and workplaces
+-------------------------
+
+``areal_interpolation`` moves counts of people (residents, workers) from census areas to
+an analysis grid. Reading the census itself is left to the notebooks: each country
+publishes it in its own way, and ``docs/notebooks/census.py`` reads those of Italy (ISTAT),
+England and Wales (ONS) and France (INSEE) for the examples.
+
+.. autosummary::
+   :toctree: api/
+
+   areal_interpolation
+
+Equity
+------
+
+How evenly accessibility is shared among places or people.
+
+.. autosummary::
+   :toctree: api/
+
+   lorenz_curve
+   gini
+   palma_ratio
+   zonal_summary
 
 Centrality and resilience
 -------------------------

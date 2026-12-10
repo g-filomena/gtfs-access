@@ -232,6 +232,18 @@ def test_ptal_counts_each_route_once_at_its_nearest_stop_and_busiest_direction()
     assert out["ai"].iloc[0] == pytest.approx(30 / (3 + 0.5 * 60 / 12 + 2))  # EDF 4
 
 
+def test_ptal_walks_from_the_nearest_street_not_the_nearest_node():
+    nodes, edges = _street(1000)  # one street, with nodes only at its ends
+    point = gpd.GeoDataFrame(geometry=[Point(480, 30)], crs=CRS)
+    stops = _stops([("A", 720, "R1", 3, 6)])
+    out = compute_ptal(nodes, edges, point, stops, diagnostics=True)
+    # 30 m to the street, 240 m along it: 270 m, 3.375 minutes; SWT 5, AWT 7
+    assert out["walk_bus"].iloc[0] == pytest.approx(270 / 80)
+    assert out["ai"].iloc[0] == pytest.approx(30 / (270 / 80 + 7))
+    # by the nearest nodes, the walk is 481 + 1000 + 280 m, beyond the 640 m of a bus
+    assert compute_ptal(nodes, edges, point, stops, snap="node")["ai"].iloc[0] == 0
+
+
 def test_ptal_sums_modes_and_halves_secondary_routes():
     nodes, edges = _street(240, 480)
     stops = _stops(
@@ -247,6 +259,12 @@ def test_ptal_sums_modes_and_halves_secondary_routes():
     assert out["ai_metro"].iloc[0] == pytest.approx(metro)
     assert out["ai"].iloc[0] == pytest.approx(4.5 + metro)
     assert out["dominant_mode"].iloc[0] == "bus"
+    # streets one way for cars are walked both ways, by streets or by nodes
+    for snap in ("street", "node"):
+        one_way = compute_ptal(nodes, edges.assign(oneway=True), POINT, stops, snap=snap)
+        both = compute_ptal(nodes, edges, POINT, stops, snap=snap)
+        assert both["ai"].iloc[0] > 0
+        assert one_way["ai"].iloc[0] == pytest.approx(both["ai"].iloc[0])
 
 
 def test_ptal_walk_limits_by_mode():
@@ -439,9 +457,12 @@ def test_travel_times_take_the_fastest_mode_and_snap_points():
     times = travel_times(nodes, edges, [0]).set_index("m_nodeID")["time"]
     assert times[2] == pytest.approx(8)  # 0.5 + 7 + 0.5 by bus, not 20 on foot
     assert times[1] == pytest.approx(10)
-    # a point snaps to the nearest walking node, never to a stop
+    # a point goes to its nearest street (never to a stop), then along it: 5 / sqrt(2) m off
+    # the street from 1 to 2 (141 m, 10 minutes), 15 / sqrt(2) m from node 2
     from_point = travel_times(nodes, edges, Point(190, 5)).set_index("m_nodeID")["time"]
-    assert from_point[2] == 0 and from_point[0] == pytest.approx(8)
+    to_street = 5 / np.sqrt(2) * 60 / 4800 + 10 * (15 / np.sqrt(2)) / (100 * np.sqrt(2))
+    assert from_point[2] == pytest.approx(to_street)
+    assert from_point[0] == pytest.approx(8 + to_street)
     assert travel_times(nodes, edges, [0], cutoff=9).set_index("m_nodeID")[
         "time"
     ].isna().tolist() == [False, True, False, False, False]
@@ -569,3 +590,48 @@ def test_route_frequency_counts_trips_past_its_stops(tmp_path):
     routes, _ = load_feeds([feed], crs=CRS, time_window=("08:00:00", "09:00:00"))
     assert len(routes) == 1 and routes["trips"].iloc[0] == 3
     assert routes["freq"].iloc[0] == pytest.approx(2)
+
+
+def test_network_distances_on_local_subgraphs_match_the_whole_graph(monkeypatch):
+    import gtfs_access.network as network
+
+    rng = np.random.default_rng(0)
+    side = 30  # a 30 x 30 grid of streets 50 m apart, with some diagonals and gaps
+    xy = [(i * 50.0, j * 50.0) for i in range(side) for j in range(side)]
+    nodes = gpd.GeoDataFrame(
+        {"nodeID": range(len(xy))}, geometry=[Point(x, y) for x, y in xy], crs=CRS
+    )
+    links = []
+    for i in range(side):
+        for j in range(side):
+            here = i * side + j
+            if i + 1 < side and rng.random() > 0.1:
+                links.append((here, here + side))
+            if j + 1 < side and rng.random() > 0.1:
+                links.append((here, here + 1))
+            if i + 1 < side and j + 1 < side and rng.random() > 0.8:
+                links.append((here, here + side + 1))
+    edges = gpd.GeoDataFrame(
+        {"u": [a for a, _ in links], "v": [b for _, b in links]},
+        geometry=[LineString([xy[a], xy[b]]) for a, b in links],
+        crs=CRS,
+    )
+    sources = rng.choice(len(xy), 60, replace=False)
+    targets = rng.choice(len(xy), 300, replace=False)
+    whole = network_distances(nodes, edges, sources, cutoff=180, targets=targets)
+    monkeypatch.setattr(network, "_LOCAL_FROM", 0)
+    local = network_distances(nodes, edges, sources, cutoff=180, targets=targets)
+    key = ["source", "target"]
+    pd.testing.assert_frame_equal(
+        whole.sort_values(key).reset_index(drop=True), local.sort_values(key).reset_index(drop=True)
+    )
+    assert len(whole) > 100
+    # and without targets, every node within reach
+    everything = network_distances(nodes, edges, sources, cutoff=180)
+    monkeypatch.setattr(network, "_LOCAL_FROM", 10**9)
+    pd.testing.assert_frame_equal(
+        everything.sort_values(key).reset_index(drop=True),
+        network_distances(nodes, edges, sources, cutoff=180)
+        .sort_values(key)
+        .reset_index(drop=True),
+    )

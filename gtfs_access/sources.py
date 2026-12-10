@@ -11,6 +11,8 @@ import json
 import os
 import shutil
 import tempfile
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
@@ -162,6 +164,33 @@ SOURCES: dict[str, DataSource] = {
             coverage="Trenord regional and suburban trains (S lines) and Malpensa Express",
         ),
         DataSource(
+            key="grenoble_m_reso",
+            title="Horaires théoriques du réseau TAG (M réso), GTFS",
+            publisher="Mobilités M - Syndicat Mixte des Mobilités de l'Aire Grenobloise (SMMAG)",
+            page="https://transport.data.gouv.fr/datasets/horaires-theoriques-du-reseau-tag",
+            licence=ODBL[0],
+            licence_url=ODBL[1],
+            attribution="Mobilités M - SMMAG, horaires théoriques du réseau TAG (ODbL).",
+            filename="grenoble_m_reso.zip",
+            url="https://data.mobilites-m.fr/api/gtfs/SEM",
+            coverage="Trams and buses of the Grenoble area (M réso, formerly TAG), with the "
+            "step-free access of stops and vehicles",
+        ),
+        DataSource(
+            key="sncf_france",
+            title="Horaires des TGV, Intercités et TER, GTFS",
+            publisher="SNCF Voyageurs",
+            page="https://transport.data.gouv.fr/datasets/horaires-sncf",
+            licence=ODBL[0],
+            licence_url=ODBL[1],
+            attribution="SNCF Voyageurs, horaires des TGV, Intercités et TER (ODbL).",
+            filename="sncf_france.zip",
+            url="https://eu.ftp.opendatasoft.com/sncf/plandata/"
+            "Export_OpenData_SNCF_GTFS_NewTripId.zip",
+            coverage="Every TGV, Intercités and TER train of France, and the coaches that "
+            "stand in for them",
+        ),
+        DataSource(
             key="tfl_ptal_2015",
             title="Public Transport Accessibility Levels, 2015 grid values",
             publisher="Transport for London, through the London Datastore",
@@ -236,18 +265,49 @@ def data_dir(folder: str | os.PathLike | None = None) -> Path:
     return path
 
 
+def _retryable(error: Exception) -> bool:
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code == 429 or error.code >= 500
+    return isinstance(error, (urllib.error.URLError, TimeoutError, ConnectionError))
+
+
+def _download(url: str, path: Path, *, attempts: int = 3, wait: float = 10.0) -> None:
+    """Download ``url`` to ``path`` through a temporary file, retrying transient failures."""
+    attempts = max(1, int(attempts))
+    for attempt in range(attempts):
+        tmp = None
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(request, timeout=600) as response:
+                with tempfile.NamedTemporaryFile(
+                    dir=path.parent, delete=False, suffix=".part"
+                ) as tmp:
+                    shutil.copyfileobj(response, tmp, length=1 << 20)
+            Path(tmp.name).replace(path)
+            return
+        except Exception as error:
+            if tmp is not None:
+                Path(tmp.name).unlink(missing_ok=True)
+            if attempt == attempts - 1 or not _retryable(error):
+                raise
+            time.sleep(wait * 2**attempt)
+
+
 def fetch(
     source: str | DataSource,
     folder: str | os.PathLike | None = None,
     *,
     refresh: bool = False,
     max_age_days: float | None = None,
+    attempts: int = 3,
 ) -> Path:
     """Download a source into ``folder`` (see ``data_dir``) and return the file's path.
 
     A file already there is reused, unless ``refresh`` is true or it is older than
     ``max_age_days``. Next to the file goes ``<file>.source.json``, with the URL, the
-    publisher, the licence, the attribution and the download time.
+    publisher, the licence, the attribution and the download time. A download that fails
+    on the network or the server's side (5xx, 429) is tried again ``attempts`` times in
+    all, waiting longer each time; the file is replaced only once a download completes.
     """
     if isinstance(source, str):
         try:
@@ -255,7 +315,6 @@ def fetch(
         except KeyError:
             raise KeyError(f"unknown source {source!r}; known: {', '.join(SOURCES)}") from None
     path = data_dir(folder) / source.filename
-    meta = path.with_name(path.name + ".source.json")
     if path.exists() and not refresh:
         age_days = (dt.datetime.now().timestamp() - path.stat().st_mtime) / 86400
         if max_age_days is None or age_days <= max_age_days:
@@ -269,21 +328,29 @@ def fetch(
             raise RuntimeError(f"{source.key} needs an API key. {source.key_help}")
         query = urllib.parse.urlencode({source.key_param: api_key})
         request_url = f"{url}{'&' if '?' in url else '?'}{query}"
-    request = urllib.request.Request(request_url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=600) as response:
-        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, suffix=".part") as tmp:
-            shutil.copyfileobj(response, tmp, length=1 << 20)
-    Path(tmp.name).replace(path)
+    _download(request_url, path, attempts=attempts)
+    write_record(source, path, url)
+    return path
+
+
+def write_record(source: DataSource, path: Path, url: str) -> Path:
+    """Write ``<file>.source.json`` next to ``path``: where it came from, and its licence."""
     record = {
         **source.record(),
         "url": url,
         "downloaded": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
     }
+    meta = Path(path).with_name(Path(path).name + ".source.json")
     meta.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
-    return path
+    return meta
 
 
-def sources_table(keys: list[str] | None = None) -> pd.DataFrame:
-    """The sources, with their publisher, licence and attribution, as a table."""
-    chosen = [SOURCES[key] for key in keys] if keys is not None else list(SOURCES.values())
+def sources_table(keys: list[str | DataSource] | None = None) -> pd.DataFrame:
+    """The sources (keys of ``SOURCES``, or sources of your own), with their publisher,
+    licence and attribution, as a table."""
+    chosen = (
+        [key if isinstance(key, DataSource) else SOURCES[key] for key in keys]
+        if keys is not None
+        else list(SOURCES.values())
+    )
     return pd.DataFrame([source.record() for source in chosen]).set_index("key")

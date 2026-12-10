@@ -25,6 +25,8 @@ GTFS_TABLES: tuple[str, ...] = (
     "calendar",
     "calendar_dates",
     "shapes",
+    "frequencies",
+    "transfers",
 )
 
 REQUIRED_TABLES: tuple[str, ...] = ("routes", "trips", "stops", "stop_times")
@@ -42,13 +44,16 @@ Feed = Mapping[str, pd.DataFrame]
 TimeWindow = tuple[str, str]
 
 
+_CHUNK_ROWS = 1_000_000  # rows of a table read at a time, when filtered
+
+
 def _read_csv(handle, keep=None) -> pd.DataFrame:
     """Read a GTFS table as text; with ``keep``, in chunks, keeping the rows it selects."""
     if keep is None:
         return pd.read_csv(handle, dtype=str, low_memory=False)
     chunks = [
         chunk.loc[keep(chunk)]
-        for chunk in pd.read_csv(handle, dtype=str, low_memory=False, chunksize=1_000_000)
+        for chunk in pd.read_csv(handle, dtype=str, low_memory=False, chunksize=_CHUNK_ROWS)
     ]
     return pd.concat(chunks, ignore_index=True) if chunks else pd.DataFrame()
 
@@ -140,33 +145,255 @@ def read_feed(
     -------
     dict[str, pandas.DataFrame]
         One DataFrame per GTFS table; missing optional tables are empty DataFrames. Stops carry
-        a WGS84 point ``geometry`` column.
+        a WGS84 point ``geometry`` column. Times left blank at stops that are not timepoints
+        are interpolated (:func:`interpolate_stop_times`), and the trips of
+        ``frequencies.txt`` are turned into one trip per departure
+        (:func:`expand_frequencies`), so ``frequencies`` comes back empty.
     """
     source = Path(path).expanduser().resolve()
     if not source.exists():
         raise FileNotFoundError(source)
 
+    frequencies = _read_table(source, "frequencies")
+    templates = set(frequencies["trip_id"].astype(str)) if "trip_id" in frequencies else set()
     keep_stop_times = None
+    window = None
+    seen: set[str] = set()  # the trips of the chunks read so far
+    in_pieces: set[str] = set()  # those found in more than one chunk
+    blank_trips: set[str] = set()  # those with a blank time
     if time_window:
         window = tuple(time_window)
         window_hours(window)  # validates it
 
         def keep_stop_times(chunk: pd.DataFrame) -> pd.Series:
-            return _window_mask(_stop_time(chunk, "arrival_time"), window)
+            # A trip with blank times whose timed stops span across the window is kept
+            # whole: its blanks are interpolated between timed stops that can lie outside
+            # the window. The others' blanks fall outside it, and are dropped. The trips of
+            # frequencies.txt are kept whole too, since their copies can fall in the window
+            # when the template does not.
+            trips = chunk["trip_id"].astype(str)
+            times = _stop_time(chunk, "arrival_time")
+            minutes = gtfs_time_to_minutes(times)
+            here = set(trips.unique())
+            in_pieces.update(here & seen)
+            seen.update(here)
+            keep = _window_mask(times, window)
+            blank = minutes.isna().to_numpy()
+            if blank.any():
+                with_blank = trips[blank].unique()
+                blank_trips.update(with_blank)
+                rows = trips.isin(with_blank)
+                span = minutes[rows].groupby(trips[rows]).agg(["min", "max"]).dropna()
+                across = _spans_cross(span["min"].to_numpy(), span["max"].to_numpy(), window)
+                keep |= trips.isin(span.index[across])
+            if templates:
+                keep |= trips.isin(templates)
+            return keep
 
     feed = {
-        table: _read_table(source, table, keep_stop_times if table == "stop_times" else None)
+        table: frequencies
+        if table == "frequencies"
+        else _read_table(source, table, keep_stop_times if table == "stop_times" else None)
         if shapes or table != "shapes"
         else pd.DataFrame()
         for table in GTFS_TABLES
     }
+    split_trips = in_pieces & blank_trips
+    if split_trips:  # a trip with blanks across two chunks, its span unknown: read it again
+        stop_times = feed["stop_times"]
+        whole = _read_table(
+            source, "stop_times", lambda chunk: chunk["trip_id"].astype(str).isin(split_trips)
+        )
+        times = _stop_time(whole, "arrival_time")
+        trips = whole["trip_id"].astype(str)
+        span = gtfs_time_to_minutes(times).groupby(trips).agg(["min", "max"]).dropna()
+        across = span.index[_spans_cross(span["min"].to_numpy(), span["max"].to_numpy(), window)]
+        keep = trips.isin(across) | _window_mask(times, window)
+        if templates:
+            keep |= trips.isin(templates)
+        whole = whole.loc[keep]
+        feed["stop_times"] = pd.concat(
+            [stop_times.loc[~stop_times["trip_id"].astype(str).isin(split_trips)], whole],
+            ignore_index=True,
+        )
 
     if require_core_tables:
         missing = [table for table in REQUIRED_TABLES if feed[table].empty]
         if missing:
             raise ValueError(f"Missing required GTFS table(s) in {source}: {', '.join(missing)}")
 
-    return _coerce_types(feed)
+    feed = _coerce_types(feed)
+    if not feed["stop_times"].empty:
+        feed["stop_times"] = interpolate_stop_times(feed["stop_times"])
+        feed = expand_frequencies(feed)
+        if window is not None:
+            feed["stop_times"] = filter_stop_times_by_window(feed["stop_times"], window)
+    return feed
+
+
+def _gtfs_text(table: pd.DataFrame) -> pd.DataFrame:
+    """A table as GTFS text: no geometry, and whole numbers without a decimal point."""
+    table = pd.DataFrame(table).drop(columns="geometry", errors="ignore")
+    for column in table.columns:
+        values = table[column]
+        if pd.api.types.is_float_dtype(values):
+            present = values.dropna()
+            if len(present) and np.equal(np.mod(present, 1), 0).all():
+                table[column] = values.astype("Int64")
+    return table
+
+
+def write_feed(feed: Feed, path: str | Path) -> Path:
+    """Write a feed (as :func:`read_feed` returns) as a GTFS ZIP archive at ``path``.
+
+    Every non-empty table is written as ``<name>.txt``; the ``geometry`` of the stops is
+    left out, and numbers read as decimals (``stop_sequence``) are written whole. The same
+    feed always gives the same bytes. Returns the path.
+    """
+    from zipfile import ZIP_DEFLATED, ZipInfo
+
+    path = Path(path)
+    with ZipFile(path, "w", ZIP_DEFLATED) as archive:
+        for name, table in feed.items():
+            if isinstance(table, pd.DataFrame) and not table.empty:
+                # a fixed date: the same feed gives the same bytes
+                entry = ZipInfo(f"{name}.txt", date_time=(1980, 1, 1, 0, 0, 0))
+                entry.compress_type = ZIP_DEFLATED
+                archive.writestr(entry, _gtfs_text(table).to_csv(index=False))
+    return path
+
+
+def _blank(values: pd.Series) -> pd.Series:
+    return values.isna() | values.astype(str).str.strip().eq("")
+
+
+def minutes_to_gtfs_time(minutes) -> pd.Series:
+    """Minutes after midnight to GTFS ``HH:MM:SS`` times (hours may exceed 24), to the second.
+
+    Accepts a number or a Series; NaN gives a missing value.
+    """
+    scalar = np.isscalar(minutes)
+    values = pd.Series([minutes] if scalar else minutes, dtype=float)
+    seconds = (values * 60).round()
+    known = seconds.notna()
+    whole = seconds[known].astype(np.int64)
+    text = (
+        (whole // 3600).astype(str).str.zfill(2)
+        + ":"
+        + (whole % 3600 // 60).astype(str).str.zfill(2)
+        + ":"
+        + (whole % 60).astype(str).str.zfill(2)
+    )
+    out = pd.Series(pd.NA, index=values.index, dtype=object)
+    out[known.to_numpy()] = text.to_numpy()
+    return out.iloc[0] if scalar else out
+
+
+def interpolate_stop_times(stop_times: pd.DataFrame) -> pd.DataFrame:
+    """Fill the stop times left blank (stops that are not timepoints) by interpolation.
+
+    GTFS lets a feed give times only at timepoints. The blank ones are interpolated between
+    the nearest timed stops of the same trip, by ``shape_dist_traveled`` when the trip has it
+    at every stop, otherwise by stop order. Blanks with no timed stop after them (or before)
+    in the trip stay blank.
+    """
+    if stop_times.empty or not {"arrival_time", "departure_time"} <= set(stop_times):
+        return stop_times
+    both_blank = _blank(stop_times["arrival_time"]) & _blank(stop_times["departure_time"])
+    if not both_blank.any():
+        return stop_times
+    trips = stop_times.loc[both_blank, "trip_id"].unique()
+    rows = stop_times["trip_id"].isin(trips)
+    part = stop_times.loc[rows].sort_values(["trip_id", "stop_sequence"])
+
+    position = part.groupby("trip_id").cumcount().astype(float)
+    if "shape_dist_traveled" in part:
+        distance = pd.to_numeric(part["shape_dist_traveled"], errors="coerce")
+        complete = distance.notna().groupby(part["trip_id"]).transform("all")
+        position = position.where(~complete, distance)
+    # Trips one after the other on one axis, so that a single interpolation covers them all.
+    order = part["trip_id"].map({trip: i for i, trip in enumerate(pd.unique(part["trip_id"]))})
+    span = float(position.max()) + 1.0 if len(position) else 1.0
+    axis = (order * span + position).to_numpy()
+
+    times = gtfs_time_to_minutes(_stop_time(part, "arrival_time")).to_numpy()
+    known = ~np.isnan(times)
+    filled = times.copy()
+    if known.sum() >= 2:
+        filled[~known] = np.interp(axis[~known], axis[known], times[known])
+    # Only between timed stops of the same trip.
+    anchor = pd.Series(np.where(known, part["trip_id"].to_numpy(), None), index=part.index)
+    same_trip = anchor.ffill().eq(part["trip_id"]) & anchor.bfill().eq(part["trip_id"])
+    filled = np.where(known | same_trip.to_numpy(), filled, np.nan)
+
+    blank = both_blank.loc[part.index].to_numpy() & ~np.isnan(filled)
+    text = minutes_to_gtfs_time(pd.Series(filled[blank], index=part.index[blank]))
+    out = stop_times.copy()
+    out.loc[text.index, "arrival_time"] = text
+    out.loc[text.index, "departure_time"] = text
+    return out
+
+
+def expand_frequencies(feed: Feed) -> dict[str, pd.DataFrame]:
+    """Replace the trips of ``frequencies.txt`` with one trip per departure.
+
+    A trip listed in ``frequencies.txt`` is a template: it runs every ``headway_secs`` from
+    ``start_time`` to before ``end_time``, with the template's times shifted to each
+    departure. The copies have IDs ``<trip_id>#<HH:MM:SS>``. Returns a new feed with an
+    empty ``frequencies`` table; feeds without one are returned unchanged.
+    """
+    feed = dict(feed)
+    frequencies = feed.get("frequencies", pd.DataFrame())
+    needed = {"trip_id", "start_time", "end_time", "headway_secs"}
+    if frequencies.empty or not needed <= set(frequencies):
+        return feed
+    frequencies = frequencies.assign(
+        trip_id=frequencies["trip_id"].astype(str),
+        start=gtfs_time_to_minutes(frequencies["start_time"]),
+        end=gtfs_time_to_minutes(frequencies["end_time"]),
+        headway=pd.to_numeric(frequencies["headway_secs"], errors="coerce") / 60.0,
+    ).dropna(subset=["start", "end", "headway"])
+    frequencies = frequencies.loc[
+        frequencies["headway"].gt(0) & frequencies["end"].gt(frequencies["start"])
+    ]
+
+    stop_times = feed["stop_times"]
+    is_template = stop_times["trip_id"].astype(str).isin(set(frequencies["trip_id"]))
+    template = stop_times.loc[is_template].sort_values(["trip_id", "stop_sequence"]).copy()
+    template["trip_id"] = template["trip_id"].astype(str)
+    arrival = gtfs_time_to_minutes(_stop_time(template, "arrival_time"))
+    departure = gtfs_time_to_minutes(_stop_time(template, "departure_time"))
+    first = departure.groupby(template["trip_id"]).transform("first")
+    template["_arr"] = arrival - first
+    template["_dep"] = departure - first
+
+    counts = np.ceil((frequencies["end"] - frequencies["start"]) / frequencies["headway"]).astype(
+        int
+    )
+    starts = frequencies.loc[frequencies.index.repeat(counts), ["trip_id", "start", "headway"]]
+    starts["_t0"] = starts["start"] + starts.groupby(level=0).cumcount() * starts["headway"]
+    starts["_new"] = starts["trip_id"] + "#" + minutes_to_gtfs_time(starts["_t0"]).to_numpy()
+    starts = starts[["trip_id", "_t0", "_new"]].drop_duplicates("_new")
+
+    copies = starts.merge(template, on="trip_id")
+    copies["arrival_time"] = minutes_to_gtfs_time(copies["_t0"] + copies["_arr"]).to_numpy()
+    copies["departure_time"] = minutes_to_gtfs_time(copies["_t0"] + copies["_dep"]).to_numpy()
+    copies["trip_id"] = copies["_new"]
+    copies = copies[stop_times.columns]
+
+    trips = feed["trips"]
+    template_trips = trips.loc[trips["trip_id"].astype(str).isin(set(starts["trip_id"]))].copy()
+    template_trips["trip_id"] = template_trips["trip_id"].astype(str)
+    new_trips = starts[["trip_id", "_new"]].merge(template_trips, on="trip_id")
+    new_trips = new_trips.assign(trip_id=new_trips["_new"])[trips.columns]
+
+    templates = set(frequencies["trip_id"])
+    feed["trips"] = pd.concat(
+        [trips.loc[~trips["trip_id"].astype(str).isin(templates)], new_trips], ignore_index=True
+    )
+    feed["stop_times"] = pd.concat([stop_times.loc[~is_template], copies], ignore_index=True)
+    feed["frequencies"] = pd.DataFrame()
+    return feed
 
 
 def gtfs_time_to_minutes(times):
@@ -175,12 +402,16 @@ def gtfs_time_to_minutes(times):
     Accepts a string or a pandas Series; invalid values become NaN.
     """
     series = pd.Series([times]) if np.isscalar(times) or times is None else pd.Series(times)
-    parts = series.astype(str).str.strip().str.split(":", expand=True)
+    # a timetable repeats a few thousand times millions of times: parse each once
+    codes, uniques = pd.factorize(series, use_na_sentinel=True)
+    parts = pd.Series(uniques, dtype=object).astype(str).str.strip().str.split(":", expand=True)
     if parts.shape[1] != 3:
-        minutes = pd.Series(np.nan, index=series.index)
+        parsed = np.full(len(uniques), np.nan)
     else:
         parts = parts.apply(pd.to_numeric, errors="coerce")
-        minutes = parts[0] * 60 + parts[1] + parts[2] / 60
+        parsed = (parts[0] * 60 + parts[1] + parts[2] / 60).to_numpy(dtype=float)
+    parsed = np.append(parsed, np.nan)  # code -1: missing
+    minutes = pd.Series(parsed[codes], index=series.index)
     if np.isscalar(times) or times is None:
         return float(minutes.iloc[0])
     return minutes
@@ -205,6 +436,21 @@ def _stop_time(stop_times: pd.DataFrame, column: str) -> pd.Series:
     if other in stop_times:
         times = times.where(times.notna() & times.astype(str).str.strip().ne(""), stop_times[other])
     return times
+
+
+def _spans_cross(first: np.ndarray, last: np.ndarray, time_window: TimeWindow) -> np.ndarray:
+    """Whether each span of minutes, ``first`` to ``last``, meets the window (any day)."""
+    start, end = (gtfs_time_to_minutes(value) % (24 * 60) for value in time_window)
+
+    def inside(minutes):
+        minutes = minutes % (24 * 60)
+        if end <= start:
+            return (minutes >= start) | (minutes < end)
+        return (minutes >= start) & (minutes < end)
+
+    # it meets the window when either end is in it, or the window starts within it
+    starts_within = start + 24 * 60 * np.ceil((first - start) / (24 * 60)) <= last
+    return inside(first) | inside(last) | starts_within
 
 
 def _window_mask(times: pd.Series, time_window: TimeWindow) -> pd.Series:
@@ -348,7 +594,9 @@ def common_service_date(
     weekday
         A name, or 0 (Monday) to 6.
     start
-        The first date to consider: by default today, or the latest start of the feeds.
+        The first date to consider: by default today, or the latest start of the feeds if
+        later. For feeds that have all ended (an archive), the latest start of the feeds;
+        when a feed ends before the next ``weekday``, the ``horizon`` days before it ends.
     horizon
         Days after ``start`` to consider.
 
@@ -360,19 +608,36 @@ def common_service_date(
         weekday = WEEKDAYS.index(weekday.lower())
     calendars = [_calendars(feed) for feed in feeds]
     spans = [_feed_dates(calendar) for calendar in calendars]
-    first = max([start or dt.date.today(), *(span[0] for span in spans)])
-    last = min([first + dt.timedelta(days=horizon), *(span[1] for span in spans)])
-    candidates = [
-        first + dt.timedelta(days=d)
-        for d in range((last - first).days + 1)
-        if (first + dt.timedelta(days=d)).weekday() == weekday
-    ]
-    counts = pd.DataFrame(
-        [[len(services_on_date(calendar, d)) for calendar in calendars] for d in candidates],
-        index=candidates,
-        dtype=float,
-    )
-    counts = counts.loc[counts.gt(0).all(axis=1)]
+    latest_start = max(span[0] for span in spans)
+    earliest_end = min(span[1] for span in spans)
+    if latest_start > earliest_end:
+        raise ValueError(
+            f"The feeds do not overlap: one ends on {earliest_end}, another starts on "
+            f"{latest_start}"
+        )
+
+    def running(first: dt.date, last: dt.date) -> pd.DataFrame:
+        candidates = [
+            first + dt.timedelta(days=d)
+            for d in range((last - first).days + 1)
+            if (first + dt.timedelta(days=d)).weekday() == weekday
+        ]
+        counts = pd.DataFrame(
+            [[len(services_on_date(calendar, d)) for calendar in calendars] for d in candidates],
+            index=candidates,
+            dtype=float,
+        )
+        return counts.loc[counts.gt(0).all(axis=1)]
+
+    first = max(start or dt.date.today(), latest_start)
+    if start is None and first > earliest_end:
+        first = latest_start  # feeds of the past: their own dates
+    last = min(first + dt.timedelta(days=horizon), earliest_end)
+    counts = running(first, last)
+    if counts.empty and start is None and first > latest_start:
+        # a feed ends within days, before the next such day: the latest days in common
+        first, last = max(latest_start, earliest_end - dt.timedelta(days=horizon)), earliest_end
+        counts = running(first, last).iloc[::-1]  # the most recent, of those as good
     if counts.empty:
         raise ValueError(
             f"No {WEEKDAYS[weekday]} between {first} and {last} on which every feed runs"
@@ -661,6 +926,17 @@ def _route_geometries(
     )
     median_passing = per_stop.groupby(level="_variant").median()
     variants["freq"] = variants["_variant"].map(median_passing).fillna(0) / hours
+    if "whole" in trips:
+        # the stops of the variant, in order: its pattern, when its trips share one; when
+        # they stop at different stops (A B D E and A C E on one line), none, and each stop
+        # is placed where it is nearest to the line
+        single = (
+            trips.dropna(subset=["whole"])
+            .groupby("_variant")["whole"]
+            .agg(lambda patterns: patterns.iloc[0] if patterns.nunique() == 1 else None)
+            .dropna()
+        )
+        variants["pattern"] = variants["_variant"].map(single.str.strip("|"))
     variants = variants.drop(columns="_variant")
     variants["geometry"] = variants["wkt"].map(load_wkt)
     return gpd.GeoDataFrame(variants.drop(columns="wkt"), geometry="geometry", crs="EPSG:4326")
@@ -709,13 +985,19 @@ def feed_to_gdfs(
     routes, stops:
         ``routes``: one row per route variant (route, direction, shape) with ``trips`` (with
         a stop in the window), ``freq`` (trips per hour past its stops: the median over
-        them), ``duration`` (mean trip minutes) and ``length``. ``stops``: one row per stop, route (and direction) with ``trips`` and
+        them), ``duration`` (mean trip minutes), ``pattern`` (its stop IDs in order,
+        joined by ``|``) and ``length``. ``stops``: one row per stop, route (and direction) with ``trips`` and
         ``freq``.
     """
     hours = window_hours(time_window)
+    feed = dict(feed)
+    feed["stop_times"] = interpolate_stop_times(feed["stop_times"])
+    feed = expand_frequencies(feed)
     routes = feed["routes"].copy()
     trips = feed["trips"].copy()
     stops = feed["stops"].copy()
+    if "stop_name" not in stops:  # optional for some location types
+        stops["stop_name"] = stops["stop_id"]
     stop_times = filter_stop_times_by_window(feed["stop_times"], time_window)
 
     trips = trips.loc[trips["trip_id"].isin(stop_times["trip_id"].unique())]
@@ -853,16 +1135,73 @@ def _stops_along_routes(
         else {(): stops.index.to_numpy()}
     )
 
+    patterns = routes["pattern"] if "pattern" in routes else None
     out = []
     for position, key in enumerate(route_keys.astype(str).itertuples(index=False, name=None)):
         line = routes.geometry.iloc[position]
+        if line is None or line.geom_type != "LineString":
+            out.append([])  # left out when the routes are split, as before
+            continue
         candidates = stops.loc[stop_groups.get(key, [])]
         near = candidates.loc[candidates.geometry.distance(line) <= max_distance]
+        pattern = patterns.iloc[position] if patterns is not None else None
+        if isinstance(pattern, str) and pattern:
+            located = dict(zip(near["stop_id"].astype(str), near.geometry, strict=False))
+            out.append(_stops_in_order(line, pattern.split("|"), located, max_distance))
+            continue
         along = sorted(
             zip(line.project(near.geometry), near["stop_id"], strict=True), key=lambda x: x[0]
         )
-        out.append(along)
+        out.append(_close_loop(line, along, near, max_distance))
     return out
+
+
+def _stops_in_order(line, stop_ids: list[str], located: dict, max_distance: float) -> list:
+    """The stops of a pattern along its line, each at its first passage after the last one.
+
+    Projecting each stop on the whole line would place a stop served twice (a loop, a
+    route that comes back along the same street) at one of its passages only; following
+    the pattern places each call in turn.
+    """
+    along: list[tuple[float, object]] = []
+    position = 0.0
+    for stop_id in stop_ids:
+        point = located.get(stop_id)
+        if point is None or position >= line.length:
+            continue
+        rest = substring(line, position, line.length)
+        if rest.is_empty or rest.geom_type != "LineString":
+            continue
+        reach = rest.intersection(point.buffer(max_distance))
+        pieces = [
+            piece
+            for piece in getattr(reach, "geoms", [reach])
+            if not piece.is_empty and piece.geom_type == "LineString"
+        ]
+        if not pieces:
+            continue  # passed already, or too far from the rest of the line
+        first = min(pieces, key=lambda piece: rest.project(Point(piece.coords[0])))
+        position = position + rest.project(first.interpolate(first.project(point)))
+        along.append((position, stop_id))
+    return along
+
+
+def _close_loop(line, along: list, near: gpd.GeoDataFrame, max_distance: float) -> list:
+    """On a circular route, the stop at the start is also its last stop.
+
+    A stop projects once on a line, at its first passage: on a route that ends where it
+    starts, the stop there would only open it, and the last segment would be lost.
+    """
+    if len(along) < 2 or line.length <= 2 * max_distance:
+        return along
+    start, end = Point(line.coords[0]), Point(line.coords[-1])
+    if start.distance(end) > max_distance:
+        return along
+    position, stop_id = along[0]
+    point = near.geometry[near["stop_id"].eq(stop_id)].iloc[0]
+    if position <= max_distance and point.distance(end) <= max_distance and along[-1][1] != stop_id:
+        along = [*along, (line.length, stop_id)]
+    return along
 
 
 def split_routes_at_stops(
@@ -877,7 +1216,11 @@ def split_routes_at_stops(
     its ``route_id`` (and ``direction_id`` and ``feed``, when both have them) within
     ``max_distance`` of its line, in their order along it. Without ``stops_gdf``, the
     vertices of the line stand for the stops, as in routes drawn from stop to stop
-    (``use_shapes=False``).
+    (``use_shapes=False``). Routes from :func:`load_feeds` carry their ``pattern`` (the
+    stop IDs in order, joined by ``|``): their stops are placed in that order, each at its
+    first passage after the previous one, so that loops and routes that serve a stop twice
+    keep every call. Without it, each stop is placed where it is nearest to the line; on a
+    circular route, the stop where it starts is then also its last.
 
     Each segment keeps the route's columns, plus ``route_index`` (the route's position in
     ``routes_gdf``), ``seq`` (the segment's position along the route), ``from_stop`` and
@@ -894,35 +1237,73 @@ def split_routes_at_stops(
     if stops_gdf is not None:
         along_routes = _stops_along_routes(routes, stops_gdf, max_distance)
 
-    rows: list[pd.Series] = []
-    for index, row in routes.iterrows():
-        line = row.geometry
+    has_duration = "duration" in routes
+    durations = (
+        pd.to_numeric(routes["duration"], errors="coerce").to_numpy()
+        if has_duration
+        else np.full(len(routes), np.nan)
+    )
+    parts: dict[str, list] = {
+        key: [] for key in ("route_index", "seq", "from_stop", "to_stop", "route_length")
+    }
+    parts.update(geometry=[], length=[], time=[])
+    for index, line in enumerate(routes.geometry):
         if line is None or line.is_empty or line.geom_type != "LineString":
             continue
         if along_routes is None:
             along = [(line.project(Point(xy)), None) for xy in line.coords]
         else:
             along = along_routes[index]
-        route_length = line.length
-        span = along[-1][0] - along[0][0] if along else 0.0
-        has_duration = "duration" in row and pd.notna(row["duration"]) and span > 0
-        seq = 0
-        for (start, from_stop), (end, to_stop) in zip(along[:-1], along[1:], strict=True):
-            if end - start <= 1e-6:  # stops at the same point
-                continue
-            new_row = row.copy()
-            new_row["route_index"] = index
-            new_row["seq"] = seq
-            new_row["from_stop"] = from_stop
-            new_row["to_stop"] = to_stop
-            new_row["route_length"] = route_length
-            new_row["geometry"] = substring(line, start, end)
-            new_row["length"] = end - start
-            if has_duration:
-                duration = max(float(row["duration"]), 0.5)  # 0: under a minute
-                new_row["time"] = (end - start) * duration / span
-            rows.append(new_row)
-            seq += 1
-    if not rows:
+        pairs = [
+            (start, end, from_stop, to_stop)
+            for (start, from_stop), (end, to_stop) in zip(along[:-1], along[1:], strict=True)
+            if end - start > 1e-6  # not two stops at the same point
+        ]
+        if not pairs:
+            continue
+        span = along[-1][0] - along[0][0]
+        duration = max(durations[index], 0.5)  # 0: under a minute
+        timed = has_duration and pd.notna(durations[index]) and span > 0
+        cuts = _cut_line(line, [(start, end) for start, end, _, _ in pairs])
+        for seq, ((start, end, from_stop, to_stop), piece) in enumerate(
+            zip(pairs, cuts, strict=True)
+        ):
+            parts["route_index"].append(index)
+            parts["seq"].append(seq)
+            parts["from_stop"].append(from_stop)
+            parts["to_stop"].append(to_stop)
+            parts["route_length"].append(line.length)
+            parts["geometry"].append(piece)
+            parts["length"].append(end - start)
+            parts["time"].append((end - start) * duration / span if timed else np.nan)
+    if not parts["geometry"]:
         return gpd.GeoDataFrame(columns=routes_gdf.columns, geometry="geometry", crs=routes_gdf.crs)
-    return gpd.GeoDataFrame(rows, geometry="geometry", crs=routes_gdf.crs).reset_index(drop=True)
+    attributes = pd.DataFrame(routes.drop(columns="geometry")).iloc[parts["route_index"]]
+    segments = attributes.reset_index(drop=True)
+    for key in ("route_index", "seq", "from_stop", "to_stop", "route_length"):
+        segments[key] = parts[key]
+    segments["geometry"] = parts["geometry"]
+    segments["length"] = parts["length"]
+    if not np.isnan(np.asarray(parts["time"], dtype=float)).all():
+        segments["time"] = parts["time"]
+    order = list(dict.fromkeys([*routes.columns, *segments.columns]))
+    return gpd.GeoDataFrame(segments[order], geometry="geometry", crs=routes_gdf.crs)
+
+
+def _cut_line(line: LineString, cuts: list[tuple[float, float]]) -> list[LineString]:
+    """The pieces of ``line`` between each pair of distances along it (as ``substring``)."""
+    coords = np.asarray(line.coords)[:, :2]
+    steps = np.hypot(*np.diff(coords, axis=0).T)
+    cumulative = np.r_[0.0, np.cumsum(steps)]
+
+    def point_at(distance: float) -> np.ndarray:
+        k = int(np.clip(np.searchsorted(cumulative, distance, side="right") - 1, 0, len(steps) - 1))
+        share = (distance - cumulative[k]) / steps[k] if steps[k] > 0 else 0.0
+        return coords[k] + min(max(share, 0.0), 1.0) * (coords[k + 1] - coords[k])
+
+    pieces = []
+    for start, end in cuts:
+        first = np.searchsorted(cumulative, start, side="right")
+        last = np.searchsorted(cumulative, end, side="left")
+        pieces.append(LineString(np.vstack([point_at(start), coords[first:last], point_at(end)])))
+    return pieces
