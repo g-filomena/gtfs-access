@@ -267,6 +267,11 @@ def test_route_stop_graph_counts_a_vehicle_that_waits_into_the_window(tmp_path):
     )
     assert len(supply.rides) == 1  # it arrives at A before 08:15 and leaves after
     assert supply.rides["time"].iloc[0] == pytest.approx(4)
+    # a window of 23 hours across midnight reads the whole day
+    day = ga.build_route_stop_graph(
+        path, CRS, date=dt.date(2026, 12, 9), window=("06:00:00", "05:00:00")
+    )
+    assert len(day.rides) == 1
 
 
 def test_fetch_retries_and_leaves_no_partial_file(tmp_path, monkeypatch):
@@ -361,30 +366,51 @@ def test_trips_of_one_shape_stopping_at_different_stops_keep_all_of_them(tmp_pat
     assert segments["to_stop"].tolist() == ["B", "C", "D"]
 
 
-def test_osm_features_with_no_match_are_empty_at_once(monkeypatch):
+def test_osm_features_with_no_match_are_empty_soon(monkeypatch, tmp_path):
     import types
 
     from gtfs_access import osm
 
-    class Empty(Exception):
+    class Insufficient(Exception):
         pass
 
-    calls = []
+    answers = []
 
     def features_from_polygon(polygon, tags):
-        calls.append(tags)
-        raise Empty("No matching features")
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     fake = types.SimpleNamespace(
-        _errors=types.SimpleNamespace(InsufficientResponseError=Empty),
+        _errors=types.SimpleNamespace(InsufficientResponseError=Insufficient),
         settings=types.SimpleNamespace(overpass_url=None),
         features_from_polygon=features_from_polygon,
     )
+    waits = []
     monkeypatch.setattr(osm, "_osmnx", lambda folder: fake)
-    monkeypatch.setattr(osm.time, "sleep", lambda seconds: pytest.fail("it waited"))
+    monkeypatch.setattr(osm.time, "sleep", waits.append)
     area = gpd.GeoSeries([Point(9.18, 45.46).buffer(0.01)], crs=4326)
-    found = ga.osm_features(area, {"amenity": "nothing"}, CRS)
-    assert found.empty and found.crs == CRS and len(calls) == 1
-    assert ga.osm_features(area, {"amenity": "nothing"}).crs == CRS  # its UTM zone
-    with pytest.raises(Empty):  # at least one attempt, whatever attempts says
+    nothing = Insufficient("No matching features. Check query location, tags, and log.")
+    # no match: asked once more of the next server, at once; empty, and not cached
+    answers[:] = [nothing, nothing]
+    cache = tmp_path / "schools.gpkg"
+    with pytest.warns(UserWarning, match="no feature"):
+        found = ga.osm_features(area, {"amenity": "nothing"}, CRS, cache=cache)
+    assert found.empty and found.crs == CRS and not answers and not waits
+    assert not cache.exists()
+    answers[:] = [nothing, nothing]
+    with pytest.warns(UserWarning, match="no feature"):
+        assert ga.osm_features(area, {"amenity": "nothing"}).crs == CRS  # its UTM zone
+    # a server out of time answers with none too: the next one finds them
+    school = gpd.GeoDataFrame({"amenity": ["school"]}, geometry=[Point(9.18, 45.46)], crs=4326)
+    answers[:] = [nothing, school]
+    assert len(ga.osm_features(area, {"amenity": "school"}, CRS)) == 1 and not waits
+    # an answer that is not JSON is a failure: retried after a wait
+    answers[:] = [Insufficient("'overpass' responded: 200 OK <html>"), school]
+    with pytest.warns(UserWarning, match="retrying"):
+        assert len(ga.osm_features(area, {"amenity": "school"}, CRS)) == 1
+    assert waits == [30.0]
+    answers[:] = [nothing]
+    with pytest.raises(Insufficient):  # at least one attempt, whatever attempts says
         osm._with_retries(fake, lambda: features_from_polygon(None, None), attempts=0)

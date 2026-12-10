@@ -43,24 +43,31 @@ def _osmnx(cache_folder: str | os.PathLike | None):
 
 
 def _nothing_found(ox, error: Exception) -> bool:
+    """OSMnx found no feature in the answer (not: the server answered with no data)."""
     empty = getattr(getattr(ox, "_errors", None), "InsufficientResponseError", None)
-    return empty is not None and isinstance(error, empty)
+    return empty is not None and isinstance(error, empty) and str(error).startswith("No matching")
 
 
 def _with_retries(ox, request, attempts: int, wait: float = 30.0):
     """Run an Overpass request, moving to the next server and waiting longer after each failure.
 
-    An answer with nothing in it (OSMnx's ``InsufficientResponseError``) is not retried: the
-    servers would give it again.
+    An answer with no matching feature is asked once more, of the next server and at once: a
+    server that ran out of time also answers with none (and a remark in the log).
     """
     attempts = max(1, int(attempts))
+    empty_answers = 0
     for attempt in range(attempts):
         ox.settings.overpass_url = OVERPASS_URLS[attempt % len(OVERPASS_URLS)]
         try:
             return request()
         except Exception as error:  # OSMnx and requests raise several kinds
-            if attempt == attempts - 1 or _nothing_found(ox, error):
+            if attempt == attempts - 1:
                 raise
+            if _nothing_found(ox, error):
+                empty_answers += 1
+                if empty_answers > 1:
+                    raise
+                continue
             warnings.warn(
                 f"{ox.settings.overpass_url}: {error.__class__.__name__}; retrying in {wait:.0f} s",
                 stacklevel=3,
@@ -282,6 +289,10 @@ def osm_features(
         except Exception as error:
             if not _nothing_found(ox, error):
                 raise
+            warnings.warn(
+                f"no feature of OpenStreetMap matches {tags} in the area (not cached)",
+                stacklevel=2,
+            )
             found = gpd.GeoDataFrame(geometry=gpd.GeoSeries([], crs="EPSG:4326"))
         found = found.reset_index()
         columns = [c for c in dict.fromkeys([*tags, *keep]) if c in found.columns]
@@ -294,7 +305,7 @@ def osm_features(
             located = features if len(features) else gpd.GeoSeries([polygon], crs=4326)
             crs = located.estimate_utm_crs()
         features = features.to_crs(crs)
-        if cache is not None:
+        if cache is not None and len(features):
             Path(cache).parent.mkdir(parents=True, exist_ok=True)
             features.to_file(cache, driver="GPKG")
     features.attrs["attribution"] = OSM_ATTRIBUTION

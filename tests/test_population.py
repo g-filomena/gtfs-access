@@ -1,3 +1,5 @@
+import io
+import json
 import zipfile
 
 import geopandas as gpd
@@ -174,3 +176,39 @@ def test_ons_workplace_population(tmp_path, monkeypatch):
         archive.writestr("WP001_oa.csv", "Output Areas Code,Count\nE1,5134\n")
     out = ga.ons_workplace_population(box(-3.0, 53.40, -2.98, 53.41), folder=tmp_path)
     assert out["workers"].tolist() == [5134, 0]
+
+
+def test_output_area_pages_are_checked_and_retried(tmp_path, monkeypatch):
+    def feature(code, x):
+        return {
+            "type": "Feature",
+            "properties": {"OA21CD": code, "LSOA21CD": "L", "LSOA21NM": "N"},
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[x, 53.4], [x + 0.001, 53.4], [x + 0.001, 53.401], [x, 53.4]]],
+            },
+        }
+
+    pages = [
+        {"error": {"code": 500, "message": "busy"}},  # an error, with HTTP 200
+        {"features": [feature("E1", -2.98)], "properties": {"exceededTransferLimit": True}},
+        {"features": [feature("E2", -2.97)]},
+    ]
+    calls = []
+
+    def urlopen(request, timeout):
+        calls.append(request.full_url)
+        return io.BytesIO(json.dumps(pages.pop(0)).encode())
+
+    monkeypatch.setattr(gp.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(gp.time, "sleep", lambda seconds: None)
+    area = gpd.GeoSeries([box(-2.99, 53.39, -2.96, 53.41)], crs=4326)
+    found = gp._output_area_boundaries(area, tmp_path)
+    assert found["OA21CD"].tolist() == ["E1", "E2"] and len(calls) == 3
+    assert len(list(tmp_path.glob("ons_output_areas_2021_*.gpkg"))) == 1
+    # an answer that stops short is an error, and nothing is kept
+    other = gpd.GeoSeries([box(-1.99, 53.39, -1.96, 53.41)], crs=4326)
+    pages[:] = [{"features": [], "exceededTransferLimit": True}]
+    with pytest.raises(RuntimeError, match="gave none"):
+        gp._output_area_boundaries(other, tmp_path)
+    assert len(list(tmp_path.glob("ons_output_areas_2021_*.gpkg"))) == 1
