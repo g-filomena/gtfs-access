@@ -1,3 +1,4 @@
+[![PyPI](https://img.shields.io/pypi/v/gtfs-access)](https://pypi.org/project/gtfs-access/)
 [![tests](https://github.com/g-filomena/gtfs-access/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/g-filomena/gtfs-access/actions/workflows/tests.yml)
 [![Documentation Status](https://img.shields.io/readthedocs/gtfs-access/latest?label=docs)](https://gtfs-access.readthedocs.io/en/latest/?badge=latest)
 [![codecov](https://codecov.io/gh/g-filomena/gtfs-access/branch/main/graph/badge.svg)](https://codecov.io/gh/g-filomena/gtfs-access)
