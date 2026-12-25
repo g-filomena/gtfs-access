@@ -1,4 +1,5 @@
 [![Documentation Status](https://img.shields.io/readthedocs/gtfs-access/latest?label=docs)](https://gtfs-access.readthedocs.io/en/latest/?badge=latest)
+[![codecov](https://codecov.io/gh/g-filomena/gtfs-access/branch/main/graph/badge.svg)](https://codecov.io/gh/g-filomena/gtfs-access)
 
 # gtfs-access
 
