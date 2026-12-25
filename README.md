@@ -22,11 +22,11 @@ Public transport accessibility from GTFS feeds, with GeoDataFrames in and out:
 ## Install
 
 ```bash
-pip install gtfs-access
+pip install git+https://github.com/g-filomena/gtfs-access
 ```
 
 It needs Python 3.10+, with pandas, GeoPandas, Shapely, NetworkX, SciPy and Matplotlib.
-Extras:
+Extras, once it is installed:
 
 - `pip install gtfs-access[osm]` adds OSMnx, for walking networks, boundaries and stations
   from OpenStreetMap;
@@ -131,7 +131,7 @@ nodes) takes under a minute.
 `validation/` compares the results with TfL's published PTAL grid, from the BODS and National
 Rail timetables. Over London, the access index has a correlation of 0.89 with TfL's. 56% of
 the points get the same band, and 88% are within one band. See
-[`validation/README.md`](validation/README.md).
+[`validation/README.md`](https://github.com/g-filomena/gtfs-access/blob/main/validation/README.md).
 
 ## Maps
 
@@ -214,7 +214,7 @@ do: leaving every few minutes of a window, with walks and up to `max_rides` ride
 the median travel time (and other percentiles) to each destination. It runs RAPTOR on the
 walking network, or R5 through r5py with `backend="r5py"` and an OpenStreetMap extract. On
 central Liverpool and central Milan, the two agree with a correlation of 0.99 and a median
-difference under a minute ([`validation/README.md`](validation/README.md)):
+difference under a minute ([`validation/README.md`](https://github.com/g-filomena/gtfs-access/blob/main/validation/README.md)):
 
 ```python
 matrix = ga.timetable_travel_time_matrix(
@@ -285,4 +285,4 @@ the ONS boundary, OpenStreetMap, BODS and National Rail.
 
 ## Licence
 
-GPL-3.0-or-later: see [LICENSE](LICENSE).
+GPL-3.0-or-later: see [LICENSE](https://github.com/g-filomena/gtfs-access/blob/main/LICENSE).

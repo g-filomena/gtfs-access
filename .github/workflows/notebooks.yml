@@ -1,9 +1,10 @@
 name: notebooks
 
 # The notebooks download their data and take minutes to hours each, so they run once a month
-# and on demand rather than on every push, each in its own job. London's needs the National
-# Rail timetable, through a TRANSITLAND_API_KEY secret; without it, it is skipped.
-# Liverpool's takes it too, when there is one, and otherwise runs on the buses alone.
+# and on demand rather than on every push, each in its own job, one at a time: they all query
+# the public Overpass servers. London's needs the National Rail timetable, through a
+# TRANSITLAND_API_KEY secret; without it, it is skipped. Liverpool's takes it too, when there
+# is one, and otherwise runs on the buses alone.
 
 on:
   workflow_dispatch:
@@ -16,6 +17,7 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         notebook: [supply, ptal, multiplex, liverpool, grenoble, london_validation]
     steps:

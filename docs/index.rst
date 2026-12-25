@@ -18,10 +18,10 @@ Installation
 
 .. code-block:: bash
 
-   pip install gtfs-access
+   pip install git+https://github.com/g-filomena/gtfs-access
 
 It needs Python 3.10+, with pandas, GeoPandas, Shapely, NetworkX, SciPy and Matplotlib.
-The ``igraph`` extra makes ``multiplex_centrality`` much faster:
+Once it is installed, the ``igraph`` extra makes ``multiplex_centrality`` much faster:
 
 .. code-block:: bash
 
