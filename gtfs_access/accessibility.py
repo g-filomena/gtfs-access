@@ -1,14 +1,16 @@
-"""Accessibility to opportunities: travel time matrices, cumulative and gravity measures.
+"""Accessibility to opportunities: travel time matrices and accessibility measures.
 
-PTAL measures the service near a place, not where it leads. These measures count the
-opportunities (jobs, schools, hospitals, shops) a place reaches in a given time, on a
-multiplex network (:func:`build_multiplex`) or on the walking network alone:
+PTAL describes the service available near a place, but it does not consider the destinations
+that people can reach. The functions in this module compute the number of opportunities (e.g.
+jobs, schools, hospitals, shops) that can be reached from each place in a given time, on a
+multiplex network (:func:`build_multiplex`) or on the walking network only:
 
-- :func:`travel_time_matrix`: minutes from each origin to each destination;
-- :func:`cumulative_opportunities`: the opportunities within each time threshold;
-- :func:`gravity_accessibility`: all opportunities, each weighted by a decay of the time;
-- :func:`nearest_opportunity`: the time to the nearest one (or the n-th);
-- :func:`floating_catchment`: the opportunities per person, among those who compete for them.
+- :func:`travel_time_matrix` computes the travel times from each origin to each destination;
+- :func:`cumulative_opportunities` counts the opportunities within one or more time thresholds;
+- :func:`gravity_accessibility` counts all the opportunities, weighted by travel time;
+- :func:`nearest_opportunity` returns the travel time to the nearest opportunity (or the n-th);
+- :func:`floating_catchment` computes the opportunities per person, considering all the people
+  who can reach each of them.
 """
 
 from __future__ import annotations
@@ -34,24 +36,32 @@ def travel_time_matrix(
     node_id: str = "m_nodeID",
     walking_speed: float = 4800.0,
 ) -> pd.DataFrame:
-    """Travel times, in minutes, from each origin to each destination within ``cutoff``.
+    """Compute the travel times, in minutes, from each origin to each destination.
 
-    Origins and destinations (points, or polygons at their centroid, such as grid cells)
-    are placed on their nearest street of ``layer`` (the walking network of a multiplex; all
-    two-way edges if ``None``), as :func:`timetable_travel_time_matrix` does: the way to
-    the street is walked in a straight line at ``walking_speed`` (metres per hour), and the
-    way along it, to either end, costs its share of the street's ``weight``. Two places on
-    the same street are joined along it, and places that coincide are 0 minutes apart.
-    Streets on the network's islands (parts with less than 1% of its nodes, or 40) are left
-    out, since nothing is reached from them. On a multiplex the times include the expected
-    waits (``weight="time_wt"``), and rides run in their own direction.
-    On a walking network without ``weight``, the edges are walked at ``walking_speed``.
+    Origins and destinations can be points or polygons (e.g. grid cells); in the latter case,
+    their centroids are used. The function places them on their nearest street of ``layer``, that
+    is, the walking network of a multiplex (when ``None``, all the two-way edges are considered).
+    The same approach is used in :func:`timetable_travel_time_matrix`. The travel time includes:
+
+    - the walk to the street, in a straight line, at ``walking_speed`` (metres per hour);
+    - the walk along the street to one of its ends, as a share of the ``weight`` of the street;
+    - the shortest path on the network.
+
+    When two places are located on the same street, they are connected along it. The travel time
+    between two places that coincide is 0. The streets that belong to small disconnected parts of
+    the network (less than 1% of the nodes, or 40 nodes) are not considered, since no destination
+    can be reached from them.
+
+    On a multiplex network, the travel times include the expected waiting times
+    (``weight="time_wt"``) and each ride is only possible in its own direction. On a walking
+    network without ``weight``, the travel times are computed from the length and
+    ``walking_speed``.
 
     Returns
     -------
     pandas.DataFrame
-        ``origin`` and ``destination`` (the index labels of ``origins`` and
-        ``destinations``) and ``time``, for the pairs within ``cutoff``.
+        The pairs within ``cutoff``, with the columns ``origin`` and ``destination`` (the index
+        labels of ``origins`` and ``destinations``) and ``time``.
     """
     to_minutes = 60.0 / walking_speed
     edges_gdf, streets, minutes = _walkable(
@@ -115,7 +125,10 @@ def travel_time_matrix(
 
 
 def _one_departure(matrix: pd.DataFrame) -> None:
-    """A matrix of several departures has each pair once per departure: measure each apart."""
+    """Check that the matrix refers to one departure only.
+
+    With several departures, each pair would be counted once per departure.
+    """
     if "departure" in matrix and matrix["departure"].nunique() > 1:
         raise ValueError(
             "the matrix has several departures: measure each one apart, as in "
@@ -144,24 +157,25 @@ def cumulative_opportunities(
     thresholds: Sequence[float] = (15, 30, 45),
     origins: pd.Index | gpd.GeoDataFrame | None = None,
 ) -> pd.DataFrame:
-    """Opportunities reachable within each time threshold, from each origin.
+    """Count the opportunities that can be reached from each origin within each time threshold.
 
     Parameters
     ----------
     matrix
-        Output of :func:`travel_time_matrix`.
+        The output of :func:`travel_time_matrix`.
     destinations, opportunities
-        The column of ``destinations`` with the opportunities at each (jobs, pupils, beds);
-        without it each destination counts as one.
+        The destinations, and the name of the column with the number of opportunities at each of
+        them (e.g. jobs, pupils, beds). When it is not provided, each destination counts as one.
     thresholds
-        Minutes; one column ``within_<threshold>`` each.
+        The time thresholds, in minutes. A column ``within_<threshold>`` is returned for each.
     origins
-        The origins (or their index), so that those reaching nothing get 0.
+        The origins (or their index). When they are provided, the origins that do not reach any
+        destination are also included, with 0.
 
     Returns
     -------
     pandas.DataFrame
-        Indexed by origin.
+        The number of opportunities, indexed by origin.
     """
     weights = _weights(matrix, destinations, opportunities)
     out = pd.DataFrame(
@@ -183,12 +197,13 @@ def gravity_accessibility(
     half_life: float = 15.0,
     origins: pd.Index | gpd.GeoDataFrame | None = None,
 ) -> pd.Series:
-    """Opportunities weighted by a negative exponential of the travel time, from each origin.
+    """Count the opportunities that can be reached from each origin, weighted by travel time.
 
-    An opportunity ``t`` minutes away counts ``0.5 ** (t / half_life)``: one at
-    ``half_life`` minutes counts half, one at twice that a quarter. The decay rate is
-    ``ln(2) / half_life`` per minute (0.046 for 15 minutes). Destinations beyond the
-    matrix's ``cutoff`` count nothing.
+    The weight is a negative exponential function of the travel time. An opportunity at ``t``
+    minutes counts as ``0.5 ** (t / half_life)``. For example, an opportunity at ``half_life``
+    minutes counts as a half, and one at twice that time as a quarter. The corresponding decay
+    rate is ``ln(2) / half_life`` per minute (0.046 for 15 minutes). The destinations beyond the
+    ``cutoff`` of the matrix are not counted.
     """
     if not half_life > 0:
         raise ValueError("half_life must be positive")
@@ -206,11 +221,13 @@ def nearest_opportunity(
     n: float = 1,
     origins: pd.Index | gpd.GeoDataFrame | None = None,
 ) -> pd.Series:
-    """Minutes from each origin to its ``n``-th nearest destination (NaN beyond the cutoff).
+    """Return the travel time from each origin to its ``n``-th nearest destination.
 
-    With ``opportunities`` (a column of ``destinations``), the minutes until ``n`` of them
-    are reached: the nearest 30 school places rather than the nearest 3 schools. A choice
-    of schools or doctors matters as much as the nearest.
+    The value is NaN when the destination is beyond the cutoff of the matrix. When
+    ``opportunities`` is provided (a column of ``destinations``), the function returns the time
+    needed to reach ``n`` opportunities, for example the nearest 30 school places rather than the
+    nearest 3 schools. This is useful when having a choice (e.g. of schools or doctors) matters
+    as much as the distance to the nearest one.
     """
     if not n > 0:
         raise ValueError("n must be positive")
@@ -236,36 +253,42 @@ def floating_catchment(
     half_life: float | None = None,
     balanced: bool = True,
 ) -> pd.Series:
-    """Opportunities per person within reach, sharing each destination among those who reach it.
+    """Compute the opportunities per person, considering all the people who can reach them.
 
-    Counts of opportunities overstate them where many people compete for few: a school in
-    a dense quarter is within reach of more pupils than its places. The two-step floating
-    catchment area (2SFCA; Luo and Wang, 2003) first divides each destination's ``supply``
-    (places, beds, doctors) by the ``demand`` (people) of the origins that reach it, then
-    adds up these ratios over the destinations each origin reaches. Reach is within
-    ``threshold`` minutes, or weighted by ``0.5 ** (minutes / half_life)`` (the enhanced
-    2SFCA), as in :func:`gravity_accessibility`.
+    When many people share a few opportunities, the number of opportunities within reach
+    overestimates accessibility. For example, a school in a dense neighbourhood can be reached by
+    more pupils than its places. The function implements the two-step floating catchment area
+    (2SFCA; Luo and Wang, 2003):
 
-    Without ``balanced``, the people who reach several destinations compete for each of them
-    in full, and are counted several times over (the demand inflation of Paez, Higgins and
-    Vivona, 2019). With it, the demand of each origin is split among the destinations it
-    reaches, in proportion to their weights, and each origin gets the average of their
-    ratios with the same weights: weighted by ``demand``, the result adds up to the supply
-    reached.
+    1. The ``supply`` of each destination (e.g. places, beds, doctors) is divided by the
+       ``demand`` (people) of the origins that can reach it.
+    2. For each origin, these ratios are summed over the destinations that it can reach.
+
+    A destination can be reached when it is within ``threshold`` minutes. Alternatively, it can
+    be weighted by ``0.5 ** (minutes / half_life)`` (enhanced 2SFCA), as in
+    :func:`gravity_accessibility`.
+
+    When ``balanced=False``, the people who reach several destinations are counted entirely in
+    each of them, i.e. more than once (demand inflation; Paez, Higgins and Vivona, 2019). When
+    ``balanced=True``, the demand of each origin is instead divided among the destinations that
+    it reaches, in proportion to their weights, and the origin is assigned the average of their
+    ratios, with the same weights. In this case, the results weighted by ``demand`` sum to the
+    supply that is reached.
 
     Parameters
     ----------
     matrix
-        Output of :func:`travel_time_matrix` or :func:`timetable_travel_time_matrix`.
+        The output of :func:`travel_time_matrix` or :func:`timetable_travel_time_matrix`.
     destinations, supply
-        The destinations and their column of opportunities.
+        The destinations, and the name of the column with their opportunities.
     origins, demand
-        The origins (as in ``matrix``) and their column of people.
+        The origins (as in ``matrix``), and the name of the column with the number of people.
 
     Returns
     -------
     pandas.Series
-        ``fca``: opportunities per person, indexed as ``origins`` (0 where none is reached).
+        The opportunities per person (``fca``), with the index of ``origins``. The value is 0
+        when no destination is reached.
     """
     if (threshold is None) == (half_life is None):
         raise ValueError("give threshold or half_life")

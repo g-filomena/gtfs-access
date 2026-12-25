@@ -19,7 +19,7 @@ def reset_index_graph_gdfs(
     node_id: str = "nodeID",
     edge_id: str = "edgeID",
 ) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
-    """Copies of the network GeoDataFrames indexed by explicit node and edge ID columns."""
+    """Return copies of the network GeoDataFrames, indexed by the columns of the node and edge IDs."""
     nodes = nodes_gdf.copy().reset_index(drop=True)
     edges = edges_gdf.copy().reset_index(drop=True)
     if node_id not in nodes.columns:
@@ -34,7 +34,7 @@ def reset_index_graph_gdfs(
 
 
 def nearest_distance_and_index(geometry, candidates: gpd.GeoDataFrame) -> tuple[float, object]:
-    """Distance to, and index label of, the geometry of ``candidates`` nearest to ``geometry``."""
+    """Return the distance to the geometry of ``candidates`` nearest to ``geometry``, and its index."""
     if candidates.empty:
         raise ValueError("candidates is empty")
     distances = candidates.geometry.distance(geometry)
@@ -50,7 +50,10 @@ def assign_nearest_node(
     output_column: str = "node",
     distance_column: str | None = None,
 ) -> gpd.GeoDataFrame:
-    """Copy of ``points_gdf`` with the ID of the nearest node (and, optionally, its distance)."""
+    """Return a copy of ``points_gdf`` with the ID of the nearest node.
+
+    Optionally, the distance to the node is also included.
+    """
     if node_id not in nodes_gdf.columns:
         raise KeyError(f"{node_id!r} not found in nodes_gdf")
     if nodes_gdf.crs != points_gdf.crs:
@@ -77,7 +80,7 @@ def assign_nearest_node(
 def nodes_from_edges(
     edges_gdf: gpd.GeoDataFrame, *, precision: int = 6
 ) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
-    """End-point nodes of LineString edges, and the edges with ``u``/``v`` columns."""
+    """Create the nodes from the end points of the edges, and add ``u``/``v`` to the edges."""
     edges = edges_gdf.copy().reset_index(drop=True)
     records: dict[tuple[float, float], int] = {}
     geometries: list[Point] = []
@@ -113,7 +116,7 @@ def nodes_from_edges(
 def _with_endpoints(
     nodes_gdf: gpd.GeoDataFrame, edges_gdf: gpd.GeoDataFrame, *, node_id: str
 ) -> gpd.GeoDataFrame:
-    """Edges with ``u``/``v``: as given, or the nodes nearest to their end points."""
+    """Return the edges with ``u``/``v``, matched to the nearest nodes when missing."""
     if {"u", "v"}.issubset(edges_gdf.columns):
         return edges_gdf
     edges = edges_gdf.copy()
@@ -131,7 +134,10 @@ def gdfs_to_multigraph(
     *,
     node_id: str = "nodeID",
 ) -> nx.MultiGraph:
-    """NetworkX MultiGraph of a network, with the GeoDataFrames' columns as attributes."""
+    """Create a NetworkX MultiGraph from the node and edge GeoDataFrames of a network.
+
+    The columns of the GeoDataFrames are included as attributes.
+    """
     nodes, edges = reset_index_graph_gdfs(nodes_gdf, edges_gdf, node_id=node_id)
     edges = _with_endpoints(nodes, edges, node_id=node_id)
     graph = nx.MultiGraph()
@@ -162,17 +168,18 @@ def gdfs_to_multigraph(
 
 
 def _present(value) -> bool:
-    """Not missing: lists and geometries count as present."""
+    """Check that a value is not missing. Lists and geometries are never considered as missing."""
     if isinstance(value, (list, tuple, dict)) or hasattr(value, "geom_type"):
         return True
     return not pd.isna(value)
 
 
 def _distance_matrix(u, v, weights, one_way, n: int, *, reverse: bool = False):
-    """Sparse matrix of edge weights, and whether it is directed.
+    """Create the sparse matrix of the edge weights, and check whether it is directed.
 
-    Parallel edges would add up in the matrix, so the shortest is kept per pair; zero
-    weights would vanish from it, so they become 1e-9.
+    In a sparse matrix, the weights of parallel edges would be summed. For this reason, only the
+    shortest edge is kept for each pair of nodes. Zero weights would disappear from the matrix;
+    therefore, they are set to 1e-9.
     """
     from scipy.sparse import coo_matrix
 
@@ -200,14 +207,16 @@ def _distance_matrix(u, v, weights, one_way, n: int, *, reverse: bool = False):
 
 
 def step_free(edges_gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
-    """The edges a wheelchair can use, as far as OpenStreetMap tells: without steps.
+    """Return the edges that can be used by wheelchair, according to the tags in OpenStreetMap.
 
-    Leaves out the edges with ``highway`` ``steps`` and those tagged ``wheelchair=no``,
-    including the edges that merge such a way with others (``"footway;steps"``). Other edges
-    are kept: OpenStreetMap seldom tags kerbs, slopes or surfaces, and an untagged path is
-    taken as usable. Networks from :func:`walk_network` carry both columns (``wheelchair``
-    since 0.7: older caches have ``highway`` only); without either, the edges are returned
-    as they are.
+    The function leaves out the edges whose ``highway`` is ``steps`` and the ones tagged as
+    ``wheelchair=no``, including the edges that result from merging such a way with others
+    (``"footway;steps"``). All the other edges are kept. In fact, kerbs, slopes and surfaces are
+    seldom tagged in OpenStreetMap, and a path without tags is assumed to be accessible.
+
+    The networks returned by :func:`walk_network` include both columns (``wheelchair`` since
+    version 0.7; the networks saved before only include ``highway``). When neither of them is
+    available, the edges are returned unchanged.
     """
     keep = pd.Series(True, index=edges_gdf.index)
     for column, value in (("highway", "steps"), ("wheelchair", "no")):
@@ -221,12 +230,13 @@ _LOCAL_FROM = 20_000  # nodes: below this, every source searches the whole graph
 
 
 def _batches(nodes_gdf, weight, cutoff: float, sources: np.ndarray, batch_size: int):
-    """Batches of sources, each with the nodes it can reach (``None``: all of them).
+    """Divide the sources into batches, each with the nodes that it can reach (``None``: all).
 
-    SciPy's Dijkstra spends time on every node of the graph for every source. When the
-    edges weigh their length, a node within ``cutoff`` along the network is also within
-    ``cutoff`` in a straight line: the sources are grouped on a grid of ``cutoff`` cells,
-    and each group searches only the nodes of its cell and of the eight around it.
+    For each source, SciPy's Dijkstra processes every node of the graph. When the weight of the
+    edges is their length, a node that is within ``cutoff`` along the network is also within
+    ``cutoff`` in a straight line. Therefore, the sources are grouped on a grid whose cells have
+    side ``cutoff``, and each group only considers the nodes of its cell and of the eight cells
+    around it.
     """
     n = len(nodes_gdf)
     whole = n < _LOCAL_FROM or weight is not None or not np.isfinite(cutoff) or cutoff <= 0
@@ -277,18 +287,19 @@ def network_distances(
     oneway: str | None = "oneway",
     reverse: bool = False,
 ) -> pd.DataFrame:
-    """Shortest network distances from each source node to the nodes within ``cutoff``.
+    """Compute the shortest network distances from each source node to the nodes within ``cutoff``.
 
-    Edges run both ways, except those marked true in the ``oneway`` column (as the rides of
-    :func:`build_multiplex`), which run from ``u`` to ``v`` only. With ``reverse``, the
-    distances are those *to* the sources. ``weight`` is an edge column (the geometry length
-    if ``None``). Computed with SciPy's Dijkstra, ``batch_size`` sources at a time.
+    The edges can be used in both directions, except for the ones with a true value in the column
+    ``oneway`` (e.g. the rides of :func:`build_multiplex`), which only run from ``u`` to ``v``.
+    When ``reverse`` is true, the distances *to* the sources are computed. ``weight`` is a column
+    of the edges; when ``None``, the length of the geometry is used. The distances are computed
+    with SciPy's Dijkstra, for ``batch_size`` sources at a time.
 
     Returns
     -------
     pandas.DataFrame
-        ``source``, ``target`` (node IDs) and ``distance``, for every target reached within
-        ``cutoff`` (only those in ``targets``, if given).
+        The columns ``source``, ``target`` (node IDs) and ``distance``, for every target within
+        ``cutoff`` (only the ones in ``targets``, when provided).
     """
     from scipy.sparse.csgraph import dijkstra
 
@@ -349,11 +360,13 @@ def network_distances(
 
 
 def _mainland(nodes, edges, node_id: str, share: float = 0.01) -> gpd.GeoDataFrame:
-    """The edges of the walking network's parts with ``share`` of its nodes, and 40 at least.
+    """Return the edges of the main parts of the walking network.
 
-    Networks downloaded with every part (``retain_all``) hold islands: a footpath cut off at
-    the edge of the area, a walled garden. A point placed on one reaches nothing; as R5
-    does, points are placed on the rest.
+    These are the parts with at least ``share`` of the nodes and at least 40 nodes. The networks
+    that are downloaded with all their parts (``retain_all``) can include small disconnected
+    ones, such as a footpath that is cut at the edge of the area, or a walled garden. A point
+    placed on one of them could not reach anything. For this reason, as in R5, the points are
+    only placed on the other parts.
     """
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
@@ -371,11 +384,11 @@ def _mainland(nodes, edges, node_id: str, share: float = 0.01) -> gpd.GeoDataFra
 
 
 def _snap(points: gpd.GeoDataFrame, nodes, edges, node_id: str) -> pd.DataFrame:
-    """Each point on its nearest street: the street, the distance along it and off it.
+    """Place each point on its nearest street.
 
-    Returns ``label`` (the point's position), ``edge``, ``along`` (metres from the street's
-    ``u`` end), ``off`` (metres from the point to the street), ``u``, ``v`` and
-    ``length``. Points without a street (an empty network) are left out.
+    The function returns ``label`` (the position of the point), ``edge``, ``along`` (metres from
+    the ``u`` end of the street), ``off`` (metres from the point to the street), ``u``, ``v`` and
+    ``length``. The points without a street (i.e. when the network is empty) are left out.
     """
     located = gpd.GeoDataFrame(
         {"label": np.arange(len(points))},
@@ -414,8 +427,11 @@ def _snap(points: gpd.GeoDataFrame, nodes, edges, node_id: str) -> pd.DataFrame:
 def _street_ends(
     snapped: pd.DataFrame, minutes: np.ndarray | None = None, to_minutes: float = 1.0
 ) -> pd.DataFrame:
-    """The two ends of each point's street, with the cost to each: on foot to the street,
-    then along it at the street's own cost (``minutes``, by street), or in metres without."""
+    """Return the two ends of the street of each point, with the cost of reaching them.
+
+    The cost includes the walk to the street and the way along it. The latter is computed from
+    the cost of the street (``minutes``, by street) or, when this is not provided, in metres.
+    """
     share = (snapped["along"] / snapped["length"]).clip(0, 1).fillna(0.0).to_numpy()
     if minutes is None:
         cost = snapped["length"].to_numpy(dtype=float)
@@ -436,10 +452,11 @@ def _street_ends(
 
 
 def _two_way_on_foot(edges: gpd.GeoDataFrame, layer: str | None) -> gpd.GeoDataFrame:
-    """The edges, those walked (of ``layer``, or all without layers) both ways.
+    """Return the edges, with the walking ones made two-way.
 
-    An OSMnx network of a city keeps its one-way streets for cars; on foot, they run both
-    ways. Only the rides of a multiplex keep their direction.
+    The walking edges are the ones of ``layer`` or, without layers, all of them. When OSMnx
+    downloads the network of a city, the one-way streets for cars are kept as such. However, they
+    can be walked in both directions. Only the rides of a multiplex network keep their direction.
     """
     if "oneway" not in edges.columns:
         return edges
@@ -455,12 +472,12 @@ def _two_way_on_foot(edges: gpd.GeoDataFrame, layer: str | None) -> gpd.GeoDataF
 
 
 def _walkable(nodes, edges, *, layer, node_id: str, weight: str, to_minutes: float):
-    """The streets that places are put on, and their cost in ``weight``.
+    """Return the streets on which the places are located, and their cost in ``weight``.
 
-    The two-way edges of ``layer`` (all two-way edges if ``None``) off the network's
-    islands. Without a ``weight`` column (a plain walking network), the edges get one: their
-    length at ``to_minutes`` per metre. Returns the edges (with ``weight``), the streets and
-    the cost of each street.
+    These are the two-way edges of ``layer`` (all the two-way edges if ``None``), without the
+    small disconnected parts of the network. When there is no ``weight`` column (i.e. on a
+    walking network), the weight is the length multiplied by ``to_minutes`` (minutes per metre).
+    The function returns the edges (with ``weight``), the streets and the cost of each street.
     """
     edges = _two_way_on_foot(edges, layer)
     streets = np.ones(len(edges), dtype=bool)
@@ -483,11 +500,12 @@ def _walkable(nodes, edges, *, layer, node_id: str, weight: str, to_minutes: flo
 
 
 def _walks(nodes, edges, start: pd.DataFrame, end: pd.DataFrame, metres: float, node_id: str):
-    """Walking distances, in metres, between two sets of snapped points, within ``metres``.
+    """Compute the walking distances, within ``metres``, between two sets of placed points.
 
-    Through the ends of their streets, or along the street when both are on the same one.
-    A pair may come more than once: the shortest counts. Points farther than ``metres``
-    from any street (stops outside the network) are out of reach.
+    The paths go through the ends of the streets or, when both points are on the same street,
+    along it. The same pair may be returned more than once; in this case, the shortest distance
+    should be used. The points that are farther than ``metres`` from any street (e.g. the stops
+    outside the network) cannot be reached.
     """
     start = start.loc[start["off"].le(metres)]
     end = end.loc[end["off"].le(metres)]
@@ -522,7 +540,7 @@ def _walks(nodes, edges, start: pd.DataFrame, end: pd.DataFrame, metres: float, 
 
 
 def _point_keys(points: gpd.GeoDataFrame, crs) -> pd.Series:
-    """The points (or centroids) rounded to the centimetre, to find those that coincide."""
+    """Round the points (or the centroids) to the centimetre, to identify the ones that coincide."""
     located = points.to_crs(crs).geometry.centroid
     return pd.Series(
         [f"{x:.2f} {y:.2f}" for x, y in zip(located.x, located.y, strict=True)],

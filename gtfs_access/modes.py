@@ -1,4 +1,4 @@
-"""GTFS route types and the transport modes they stand for."""
+"""GTFS route types and the corresponding transport modes."""
 
 from __future__ import annotations
 
@@ -30,9 +30,10 @@ EXTENDED_ROUTE_TYPE_RANGES: tuple[tuple[int, int, int], ...] = (
 
 
 def basic_route_type(route_type) -> int | None:
-    """The basic code (0-12) of a GTFS ``route_type``, basic or extended (e.g. 700, 900).
+    """Return the basic code (0-12) of a GTFS ``route_type``, basic or extended (e.g. 700, 900).
 
-    ``None`` for codes that are neither basic nor in a known extended range.
+    The function returns ``None`` when the code is neither basic nor within a known extended
+    range.
     """
     try:
         code = int(route_type)
@@ -47,7 +48,7 @@ def basic_route_type(route_type) -> int | None:
 
 
 def route_type_to_mode(route_type) -> str:
-    """Mode name of a GTFS ``route_type``, basic or extended; ``route_<code>`` if unknown."""
+    """Return the mode of a GTFS ``route_type``, basic or extended (``route_<code>`` if unknown)."""
     basic = basic_route_type(route_type)
     if basic is None:
         return f"route_{route_type}"

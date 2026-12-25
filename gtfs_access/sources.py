@@ -1,7 +1,8 @@
-"""Open data sources: where to download them, under which licence, and how to credit them.
+"""Open data sources, with their download address, licence and attribution.
 
-``fetch`` downloads a source once into a data folder and writes, next to the file, a
-``<file>.source.json`` with the URL, the publisher, the licence and the download time.
+The function ``fetch`` downloads a source once into a data folder. It also writes, next to the
+file, a ``<file>.source.json`` with the URL, the publisher, the licence and the time of the
+download.
 """
 
 from __future__ import annotations
@@ -41,12 +42,13 @@ OSM_ATTRIBUTION = "© OpenStreetMap contributors"
 
 @dataclass(frozen=True)
 class DataSource:
-    """An open dataset and where to download it.
+    """An open dataset, with the information needed to download it.
 
-    ``url`` is the download URL, or a function that finds the current one (for portals
-    that publish each update under a new address). A source that needs a free API key
-    names in ``key_env`` the environment variable that holds it, and in ``key_param`` the
-    query parameter that carries it; the key is never written next to the file.
+    ``url`` can be the address of the file or a function that returns the current one. The latter
+    is needed for the portals that publish each update at a new address. When a source requires a
+    free API key, ``key_env`` is the name of the environment variable that contains it, and
+    ``key_param`` is the corresponding parameter of the request. The key is never written next to
+    the file.
     """
 
     key: str
@@ -67,7 +69,7 @@ class DataSource:
         return self.url() if callable(self.url) else self.url
 
     def record(self) -> dict:
-        """The source's metadata as a dict, without the URL resolver."""
+        """Return the metadata of the source as a dictionary, without the function for the URL."""
         record = asdict(self)
         record.pop("url")
         for name in ("key_param", "key_help"):
@@ -76,7 +78,7 @@ class DataSource:
 
 
 def _ckan_resource_url(portal: str, package: str, fmt: str) -> Callable[[], str]:
-    """The current download URL of the first ``fmt`` resource of a CKAN package."""
+    """Return the current download URL of the first ``fmt`` resource of a CKAN package."""
 
     def resolve() -> str:
         request = urllib.request.Request(
@@ -110,10 +112,10 @@ BODS_REGIONS = (
 
 
 def bods_source(region: str) -> DataSource:
-    """The GTFS timetables of the Bus Open Data Service (England, Scotland and Wales) for a region.
+    """Return the GTFS timetables of a region from the Bus Open Data Service.
 
-    The feeds carry buses and, in London, the Underground, the DLR and Tramlink; they
-    carry no National Rail services.
+    The service covers England, Scotland and Wales. The feeds include the buses and, in London,
+    the Underground, the DLR and Tramlink. They do not include the National Rail services.
     """
     if region not in BODS_REGIONS:
         raise ValueError(f"region must be one of {', '.join(BODS_REGIONS)}")
@@ -300,9 +302,10 @@ _CATALOG_COLUMNS = {
 
 
 def _catalog(folder=None, max_age_days: float = 7) -> pd.DataFrame:
-    """The GTFS feeds of the Mobility Database catalog, one row each.
+    """Return the GTFS feeds of the Mobility Database catalog, one row each.
 
-    When a copy too old cannot be downloaded again, it is used as it is, with a warning.
+    When the local copy is too old but a new one cannot be downloaded, the function uses it with
+    a warning.
     """
     path = data_dir(folder) / MOBILITY_DATABASE_CATALOG.filename
     old = path.exists()
@@ -349,33 +352,49 @@ def find_feeds(
     folder: str | os.PathLike | None = None,
     max_age_days: float = 7,
 ) -> pd.DataFrame:
-    """The GTFS feeds that cover an area, to ``fetch`` by their id.
+    """Find the GTFS feeds that cover an area. Their ids can be used in ``fetch``.
 
-    ``catalog`` is ``"mobility_database"`` (the default: no account needed) or
-    ``"transitland"``, which needs a free API key in ``TRANSITLAND_API_KEY`` and an area,
-    and is often more complete and up to date; its ids are Onestop IDs (``f-u0h0-tag``), its
-    ``url`` the producer's, ``latest`` Transitland's copy, ``fetched`` the day it last read
-    the feed, and its boxes those of the stops of the latest version. ``country``,
-    ``official``, ``replaced_by`` and the place columns are the Mobility Database's only.
+    Choose between the following catalogs:
 
-    The area is ``area`` (a GeoDataFrame, a GeoSeries or a Shapely geometry in EPSG:4326),
-    ``point`` (lat, lon) or ``bbox`` (west, south, east, north, in degrees); without any,
-    every feed. A feed covers it when the bounding box of its stops overlaps it; the feeds
-    whose box the catalog does not know are left out then. ``country`` (ISO code, ``"FR"``)
-    keeps the feeds of one country: international lines give some feeds boxes as wide as a
-    continent. The catalog of MobilityData
-    (``MOBILITY_DATABASE_CATALOG``, CC0) is downloaded once and again after ``max_age_days``;
-    if that fails, the copy already there is used, with a warning.
+    - ``"mobility_database"`` (the default) does not require an account. The catalog of
+      MobilityData (``MOBILITY_DATABASE_CATALOG``, CC0) is downloaded once, and again after
+      ``max_age_days``. If the download fails, the existing copy is used, with a warning.
+    - ``"transitland"`` requires an area and a free API key in ``TRANSITLAND_API_KEY``. It is
+      often more complete and up to date.
 
-    Returns one row per feed: ``feed`` (its id, such as ``mdb-1055``: ``fetch("mdb-1055")``
-    downloads it), ``provider``, ``name``, ``country``, ``subdivision``, ``municipality``,
-    ``status``, ``official`` (published by the agency itself), ``url`` (the producer's),
-    ``latest`` (MobilityData's copy), ``licence_url``, ``replaced_by`` and the bounding box.
-    The smallest boxes come first, the local feeds before the national ones, and the
-    official among equals. Feeds deprecated (replaced by another, in ``replaced_by``) or inactive are
-    left out, unless ``include_inactive``; a ``replaced_by`` that does not start with
-    ``mdb-`` (``tld-688``) is not in the catalog, and ``fetch`` does not know it. Each feed
-    has a licence of its own: check it before publishing what you make with it.
+    The area can be provided as ``area`` (a GeoDataFrame, a GeoSeries or a Shapely geometry in
+    EPSG:4326), ``point`` (lat, lon) or ``bbox`` (west, south, east, north, in degrees). When
+    none of them is provided, all the feeds are returned. A feed covers the area when the
+    bounding box of its stops overlaps it; the feeds without a bounding box in the catalog are
+    not included. ``country`` (ISO code, e.g. ``"FR"``) only keeps the feeds of one country. This
+    is useful because the feeds with international lines may have a bounding box as large as a
+    continent.
+
+    The function returns one row per feed, with the following columns:
+
+    - ``feed``: the id of the feed, e.g. ``mdb-1055``, which can be downloaded with
+      ``fetch("mdb-1055")``;
+    - ``provider``, ``name``, ``country``, ``subdivision``, ``municipality`` and ``status``;
+    - ``official``: whether the feed is published by the agency itself;
+    - ``url``: the address of the producer;
+    - ``latest``: the address of the copy kept by MobilityData;
+    - ``licence_url``;
+    - ``replaced_by``: the feed that replaces a deprecated one;
+    - the bounding box.
+
+    The feeds are sorted from the smallest to the largest bounding box, so that the local feeds
+    precede the national ones; among equals, the official ones come first. The feeds that are
+    inactive or deprecated, i.e. replaced by another one, are only returned when
+    ``include_inactive=True``. When the id in ``replaced_by`` does not start with ``mdb-`` (e.g.
+    ``tld-688``), the feed is not in the catalog and cannot be used in ``fetch``.
+
+    With Transitland, the ids are Onestop IDs (``f-u0h0-tag``), ``latest`` is the copy kept by
+    Transitland, ``fetched`` is the day on which the feed was last read, and the bounding box
+    refers to the stops of the latest version. ``country``, ``official``, ``replaced_by`` and the
+    columns of the place are only available in the Mobility Database.
+
+    Each feed has its own licence. The user has to check it before publishing any result based on
+    the feed.
     """
     if sum(value is not None for value in (area, point, bbox)) > 1:
         raise ValueError("give one of area, point and bbox")
@@ -424,7 +443,7 @@ TRANSITLAND_API = "https://transit.land/api/v2/rest"
 
 
 def _transitland_get(path: str, params: dict) -> dict:
-    """A page of Transitland's REST API, the key in a header (not in the URL)."""
+    """Request a page of Transitland's REST API. The key is sent in a header, not in the URL."""
     api_key = os.environ.get("TRANSITLAND_API_KEY")
     if not api_key:
         raise RuntimeError(
@@ -441,7 +460,7 @@ def _transitland_get(path: str, params: dict) -> dict:
 
 
 def _transitland_feeds(bbox: tuple[float, float, float, float], limit: int = 100) -> pd.DataFrame:
-    """The GTFS feeds of Transitland whose stops lie in ``bbox``, a row each."""
+    """Return the GTFS feeds of Transitland whose stops are in ``bbox``, one row each."""
     west, south, east, north = bbox
     params = {"spec": "gtfs", "bbox": f"{west},{south},{east},{north}", "limit": limit}
     rows = []
@@ -489,11 +508,12 @@ def _transitland_feeds(bbox: tuple[float, float, float, float], limit: int = 100
 def mobility_database_source(
     feed: str | int, *, mirror: bool = True, folder: str | os.PathLike | None = None
 ) -> DataSource:
-    """A feed of the Mobility Database as a source to ``fetch``, by its id (``mdb-1055``).
+    """Return a feed of the Mobility Database as a source for ``fetch``, given its id.
 
-    With ``mirror`` (the default) the file is MobilityData's copy of the latest version,
-    which needs no key even when the producer's URL does; otherwise the producer's URL.
-    The licence is the feed's own, at ``licence_url`` when the catalog knows it.
+    The id has the form ``mdb-1055``. When ``mirror=True`` (the default), the file is the copy of
+    the latest version kept by MobilityData. This copy does not require a key, even when the URL
+    of the producer does. Otherwise, the URL of the producer is used. The licence is the one of
+    the feed, available at ``licence_url`` when it is included in the catalog.
     """
     feed = str(feed)
     feed = feed if feed.startswith("mdb-") else f"mdb-{feed}"
@@ -526,10 +546,11 @@ def mobility_database_source(
 
 
 def transitland_source(onestop_id: str) -> DataSource:
-    """A feed of Transitland as a source to ``fetch``, by its Onestop ID (``f-u0h0-tag``).
+    """Return a feed of Transitland as a source for ``fetch``, given its Onestop ID.
 
-    Downloads the latest version Transitland keeps, which needs a free API key in
-    ``TRANSITLAND_API_KEY``. The licence is the feed's own, on its Transitland page.
+    The Onestop ID has the form ``f-u0h0-tag``. The latest version kept by Transitland is
+    downloaded. This requires a free API key in ``TRANSITLAND_API_KEY``. The licence is the one
+    of the feed, available on its Transitland page.
     """
     return DataSource(
         key=onestop_id,
@@ -550,7 +571,7 @@ def transitland_source(onestop_id: str) -> DataSource:
 
 
 def _known_source(key: str, folder=None) -> DataSource:
-    """A source by its key: of ``SOURCES``, a Mobility Database id or a Transitland one."""
+    """Return a source from its key in ``SOURCES``, or from a Mobility Database or Transitland id."""
     if key in SOURCES:
         return SOURCES[key]
     if key.startswith("mdb-"):
@@ -564,7 +585,7 @@ def _known_source(key: str, folder=None) -> DataSource:
 
 
 def data_dir(folder: str | os.PathLike | None = None) -> Path:
-    """The folder for downloads: ``folder``, else ``$GTFS_ACCESS_DATA``, else ``./data``."""
+    """Return the folder for the downloads: ``folder``, else ``$GTFS_ACCESS_DATA``, else ``./data``."""
     path = Path(folder or os.environ.get("GTFS_ACCESS_DATA") or "data")
     path.mkdir(parents=True, exist_ok=True)
     return path
@@ -576,8 +597,15 @@ def _retryable(error: Exception) -> bool:
     return isinstance(error, (urllib.error.URLError, TimeoutError, ConnectionError))
 
 
+def _is_web_page(path: Path) -> bool:
+    """Check whether a file is an HTML page, on the basis of its first bytes."""
+    with open(path, "rb") as file:
+        start = file.read(512)
+    return start.lstrip(b"\xef\xbb\xbf \t\r\n").lower().startswith((b"<!doctype html", b"<html"))
+
+
 def _download(url: str, path: Path, *, attempts: int = 3, wait: float = 10.0) -> None:
-    """Download ``url`` to ``path`` through a temporary file, retrying transient failures."""
+    """Download ``url`` to ``path`` through a temporary file; try again after temporary failures."""
     attempts = max(1, int(attempts))
     for attempt in range(attempts):
         tmp = None
@@ -588,6 +616,9 @@ def _download(url: str, path: Path, *, attempts: int = 3, wait: float = 10.0) ->
                     dir=path.parent, delete=False, suffix=".part"
                 ) as tmp:
                     shutil.copyfileobj(response, tmp, length=1 << 20)
+            if path.suffix.lower() not in (".html", ".htm") and _is_web_page(Path(tmp.name)):
+                # some portals report their errors in a page, with HTTP 200
+                raise urllib.error.URLError(f"the server sent a web page instead of {path.name}")
             Path(tmp.name).replace(path)
             return
         except Exception as error:
@@ -599,7 +630,7 @@ def _download(url: str, path: Path, *, attempts: int = 3, wait: float = 10.0) ->
 
 
 def _is_fresh(path: Path, max_age_days: float | None) -> bool:
-    """Whether ``path`` is there and no older than ``max_age_days`` (None: any age)."""
+    """Check that ``path`` exists and is not older than ``max_age_days`` (None: any age)."""
     if not path.exists():
         return False
     age_days = (dt.datetime.now().timestamp() - path.stat().st_mtime) / 86400
@@ -614,17 +645,23 @@ def fetch(
     max_age_days: float | None = None,
     attempts: int = 3,
 ) -> Path:
-    """Download a source into ``folder`` (see ``data_dir``) and return the file's path.
+    """Download a source into ``folder`` (see ``data_dir``) and return the path of the file.
 
-    ``source`` is a ``DataSource``, a key of ``SOURCES``, the id of a feed of the Mobility
-    Database (``mdb-1055``, see ``find_feeds``) or the Onestop ID of a Transitland feed
-    (``f-u0h0-tag``, with a ``TRANSITLAND_API_KEY``).
+    ``source`` can be:
 
-    A file already there is reused, unless ``refresh`` is true or it is older than
-    ``max_age_days``. Next to the file goes ``<file>.source.json``, with the URL, the
-    publisher, the licence, the attribution and the download time. A download that fails
-    on the network or the server's side (5xx, 429) is tried again ``attempts`` times in
-    all, waiting longer each time; the file is replaced only once a download completes.
+    - a ``DataSource``;
+    - a key of ``SOURCES``;
+    - the id of a feed of the Mobility Database (``mdb-1055``, see ``find_feeds``);
+    - the Onestop ID of a feed of Transitland (``f-u0h0-tag``), which requires
+      ``TRANSITLAND_API_KEY``.
+
+    When the file already exists, it is not downloaded again, unless ``refresh=True`` or the file
+    is older than ``max_age_days``. The function also writes ``<file>.source.json`` next to the
+    file, with the URL, the publisher, the licence, the attribution and the time of the download.
+
+    When the download fails because of the network or the server (5xx, 429, or a web page instead
+    of the file), the function makes up to ``attempts`` attempts, waiting longer after each of
+    them. An existing file is only replaced when the download is complete.
     """
     if isinstance(source, str):
         if source.startswith("mdb-") and not refresh:
@@ -651,7 +688,7 @@ def fetch(
 
 
 def write_record(source: DataSource, path: Path, url: str) -> Path:
-    """Write ``<file>.source.json`` next to ``path``: where it came from, and its licence."""
+    """Write ``<file>.source.json`` next to ``path``, with the origin of the file and its licence."""
     record = {
         **source.record(),
         "url": url,
@@ -663,8 +700,11 @@ def write_record(source: DataSource, path: Path, url: str) -> Path:
 
 
 def sources_table(keys: list[str | DataSource] | None = None) -> pd.DataFrame:
-    """The sources (keys of ``SOURCES``, feed ids as ``fetch`` takes them, or sources of your
-    own), with their publisher, licence and attribution, as a table."""
+    """Return a table of the sources, with their publisher, licence and attribution.
+
+    The sources can be keys of ``SOURCES``, ids of feeds (as in ``fetch``) or ``DataSource``
+    objects defined by the user.
+    """
     chosen = (
         [key if isinstance(key, DataSource) else _known_source(key) for key in keys]
         if keys is not None

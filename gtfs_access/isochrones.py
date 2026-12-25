@@ -1,4 +1,4 @@
-"""Travel times and isochrones on a multiplex network (walking plus public transport)."""
+"""Travel times and isochrones on a multiplex network (walking and public transport)."""
 
 from __future__ import annotations
 
@@ -16,11 +16,12 @@ from .network import _snap, _street_ends, _two_way_on_foot, _walkable, network_d
 def _sources(
     nodes_gdf, edges_gdf, origins, *, node_id: str, layer: str | None, weight: str, to_minutes
 ):
-    """The nodes the origins start from, with the minutes to reach each.
+    """Return the nodes from which the origins start, with the minutes needed to reach each of them.
 
-    Origins given as node IDs start there, at 0; geometries are put on their nearest
-    street of ``layer`` and start from both its ends (see :func:`travel_time_matrix`).
-    Returns the edges (with ``weight``) and a frame of ``node`` and ``snap``.
+    When the origins are node IDs, they start from the nodes themselves, at 0 minutes. When they
+    are geometries, they are placed on their nearest street of ``layer`` and start from both its
+    ends (see :func:`travel_time_matrix`). The function returns the edges (with ``weight``) and a
+    DataFrame with ``node`` and ``snap``.
     """
     if isinstance(origins, BaseGeometry):
         origins = gpd.GeoSeries([origins], crs=nodes_gdf.crs)
@@ -53,35 +54,37 @@ def travel_times(
     to_origins: bool = False,
     walking_speed: float = 4800.0,
 ) -> gpd.GeoDataFrame:
-    """Shortest travel time from the nearest origin to every node of a network.
+    """Compute the shortest travel time from the nearest origin to every node of a network.
 
     Parameters
     ----------
     nodes_gdf, edges_gdf:
-        A multiplex network from :func:`build_multiplex` (or any network with ``u``/``v``
-        edges and ``weight`` in minutes).
+        A multiplex network returned by :func:`build_multiplex`, or any other network whose edges
+        have ``u``, ``v`` and a ``weight`` in minutes.
     origins:
-        Node IDs, or points (geometries, a GeoSeries or a GeoDataFrame, polygons at their
-        centroid) put on their nearest street of ``layer`` (all two-way edges if ``None``):
-        the way to the street is walked at ``walking_speed`` (metres per hour), and the
-        way along it to either end costs its share of the street's ``weight``, as in
-        :func:`travel_time_matrix`.
+        The IDs of the nodes, or the points from which the travel times are computed (geometries,
+        a GeoSeries or a GeoDataFrame; the centroid is used for polygons). As in
+        :func:`travel_time_matrix`, the points are placed on their nearest street of ``layer``
+        (all the two-way edges if ``None``). The way to the street is walked at
+        ``walking_speed``, while the way along the street is computed as a share of its
+        ``weight``.
     weight:
-        Edge cost in minutes: ``time_wt`` includes the expected waits of
-        :func:`build_multiplex`; ``time`` leaves them out.
+        The cost of the edges, in minutes. ``time_wt`` includes the expected waiting times of
+        :func:`build_multiplex`, while ``time`` does not.
     cutoff:
-        Longest time computed (minutes); nodes farther away get NaN.
+        The longest travel time to compute, in minutes. The nodes that are farther away get NaN.
     to_origins:
-        Times from every node *to* the nearest origin instead. Rides run one way, so the
-        two differ where routes take different streets in each direction.
+        When ``True``, the travel times are computed from every node *to* the nearest origin. The
+        two can differ, since rides are one-way and routes may use different streets in each
+        direction.
     walking_speed:
-        Metres per hour, to the street from origins given as geometries.
+        The speed, in metres per hour, at which the origins given as geometries reach the street.
 
     Returns
     -------
     geopandas.GeoDataFrame
-        A copy of ``nodes_gdf`` with ``time``: minutes from the nearest origin (or to it),
-        NaN if not reached.
+        A copy of ``nodes_gdf`` with the column ``time``: the minutes from (or to) the nearest
+        origin, or NaN when the node is not reached.
     """
     edges, sources = _sources(
         nodes_gdf,
@@ -127,11 +130,12 @@ def isochrone_grid(
     to_origins: bool = False,
     walking_speed: float = 4800.0,
 ) -> gpd.GeoDataFrame:
-    """Travel time from the nearest origin, averaged over the ``layer`` nodes of each grid cell.
+    """Compute the travel time from the nearest origin to each cell of a grid.
 
-    The grid (hexagons or squares of ``side_length``) covers the ``layer`` nodes, within
-    ``study_area`` if given; cells without nodes take the time of the nearest cell that has
-    one. See :func:`travel_times` for the other parameters.
+    The value of each cell is the mean travel time of the ``layer`` nodes that it contains. The
+    grid (hexagons or squares with side ``side_length``) covers the ``layer`` nodes, within
+    ``study_area`` when provided. The cells without nodes are assigned the value of the nearest
+    cell that has one. See :func:`travel_times` for the other parameters.
     """
     if shape not in {"hex", "square"}:
         raise ValueError("shape must be 'hex' or 'square'")

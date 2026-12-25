@@ -1,4 +1,4 @@
-"""Command line: ``gtfs-access <command>`` (or ``python -m gtfs_access <command>``)."""
+"""Command line interface: ``gtfs-access <command>`` or ``python -m gtfs_access <command>``."""
 
 from __future__ import annotations
 
@@ -128,7 +128,7 @@ def _point(lat_lon) -> tuple[float, float]:
 
 
 def _projected(points: list[tuple[float, float]], crs):
-    """The points (lat, lon) in ``crs``, by default the local UTM zone, and that CRS."""
+    """Project the points (lat, lon) to ``crs`` (by default, the local UTM zone); return both."""
     import geopandas as gpd
     from shapely.geometry import Point
 
@@ -138,7 +138,7 @@ def _projected(points: list[tuple[float, float]], crs):
 
 
 def _timetable(args, feeds, nodes, edges, extra: float):
-    """The timetable from the departure to ``extra`` minutes after the window."""
+    """Prepare the timetable from the departure time to ``extra`` minutes after the window."""
     from .gtfs import common_service_date, minutes_to_gtfs_time
     from .timetable import _minutes, prepare_timetable
 

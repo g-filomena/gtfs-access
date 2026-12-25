@@ -1,8 +1,8 @@
-"""How evenly accessibility is shared: summaries by zone, Lorenz curves, Gini and Palma.
+"""Distribution of accessibility: summaries by zone, Lorenz curves, Gini index and Palma ratio.
 
-Grid values (PTAL, opportunities reachable) say little about people until they are
-weighted by who lives in each cell. These functions take optional weights, such as the
-population of each cell or zone.
+The values computed on a grid (e.g. PTAL, or the opportunities that can be reached) describe
+places rather than people. To consider the people who live in each cell, these functions accept
+optional weights, such as the population of each cell or zone.
 """
 
 from __future__ import annotations
@@ -26,13 +26,16 @@ def _clean(values, weights) -> tuple[np.ndarray, np.ndarray]:
 
 
 def lorenz_curve(values, weights=None) -> pd.DataFrame:
-    """The Lorenz curve of ``values`` among the population ``weights`` (1 each by default).
+    """Compute the Lorenz curve of ``values`` across the population (``weights``).
+
+    When ``weights`` is not provided, each value has a weight of 1.
 
     Returns
     -------
     pandas.DataFrame
-        ``population`` (cumulative share of the weights, from the least served) and
-        ``value`` (cumulative share of the total value), from (0, 0) to (1, 1).
+        The points of the curve, from (0, 0) to (1, 1): ``population`` (cumulative share of the
+        weights, starting from the least served) and ``value`` (cumulative share of the total
+        value).
     """
     values, weights = _clean(values, weights)
     if not len(values) or (values * weights).sum() == 0:
@@ -45,8 +48,11 @@ def lorenz_curve(values, weights=None) -> pd.DataFrame:
 
 
 def gini(values, weights=None) -> float:
-    """Gini coefficient of ``values`` among the population ``weights``: 0 when everyone has
-    the same, towards 1 when a few have everything."""
+    """Compute the Gini index of ``values`` across the population (``weights``).
+
+    The index is 0 when everyone has the same value, and it approaches 1 when a few people have
+    everything.
+    """
     curve = lorenz_curve(values, weights)
     x, y = curve["population"].to_numpy(), curve["value"].to_numpy()
     area = np.sum(np.diff(x) * (y[1:] + y[:-1]) / 2)
@@ -54,11 +60,12 @@ def gini(values, weights=None) -> float:
 
 
 def palma_ratio(values, weights=None, *, rank_by=None) -> float:
-    """Mean of ``values`` in the top 10% of the population over the mean in the bottom 40%.
+    """Compute the ratio between the mean values of the top 10% and of the bottom 40%.
 
-    As in transport equity studies (Pereira et al., 2019), the population is ranked by
-    ``rank_by`` (e.g. income) when given, otherwise by the values themselves. A ratio of
-    1 means the two groups are served alike.
+    The two groups are shares of the population. As in studies on transport equity (Pereira et
+    al., 2019), the population is ranked by ``rank_by`` (e.g. income) when it is provided,
+    otherwise by the values themselves. A ratio of 1 indicates that the two groups are served
+    equally.
     """
     values = np.asarray(values, dtype=float)
     rank = values if rank_by is None else np.asarray(rank_by, dtype=float)
@@ -88,12 +95,15 @@ def zonal_summary(
     weights: str | None = None,
     zone_id: str | None = None,
 ) -> pd.DataFrame:
-    """Mean of grid values over each zone (wards, census areas, neighbourhoods).
+    """Compute the mean of the grid values for each zone (e.g. wards, census areas, neighbourhoods).
 
-    Each cell counts with the share of its area inside the zone, times its ``weights``
-    column (e.g. its population) if given; points count whole in the zone that contains
-    them. Returns one row per zone (by ``zone_id`` or the index of ``zones``), with the
-    weighted mean of each column and ``weight``, the total weight in the zone.
+    Each cell is weighted by the share of its area that falls within the zone, multiplied by the
+    ``weights`` column when provided (e.g. its population). Points are entirely assigned to the
+    zone that contains them.
+
+    The function returns one row per zone (identified by ``zone_id`` or by the index of
+    ``zones``), with the weighted mean of each column and the total weight of the zone
+    (``weight``).
     """
     columns = [columns] if isinstance(columns, str) else list(columns)
     zones = zones.to_crs(grid.crs)
@@ -131,12 +141,14 @@ def areal_interpolation(
     target: gpd.GeoDataFrame,
     columns: str | Sequence[str] = "population",
 ) -> pd.DataFrame:
-    """Counts of ``source`` areas moved to ``target`` cells, in proportion to their overlap.
+    """Transfer the counts of the ``source`` areas to the ``target`` cells, by overlap.
 
-    Each source area gives a cell the share of its count that the cell covers of its area:
-    people are taken as spread evenly within each area. That is closest to the truth when
-    the areas are small (census sections, Output Areas, 100 m cells). Returns the
-    ``columns`` for each row of ``target`` (0 where no area overlaps it).
+    The counts are divided on the basis of the overlap. Each cell receives a share of the count
+    of a source area, which corresponds to the share of the area covered by the cell. In other
+    words, the people are assumed to be evenly distributed within each area. This assumption is
+    more reasonable when the areas are small (e.g. census sections, Output Areas, 100 m cells).
+
+    The function returns the ``columns`` for each row of ``target`` (0 when there is no overlap).
     """
     columns = [columns] if isinstance(columns, str) else list(columns)
     source = source.to_crs(target.crs)

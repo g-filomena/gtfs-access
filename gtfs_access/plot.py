@@ -1,4 +1,4 @@
-"""Plotting utilities."""
+"""Functions for mapping the results."""
 
 from __future__ import annotations
 
@@ -82,7 +82,7 @@ BOUNDARY_COLOR = "#b22222"
 
 
 def _cell_size(grid) -> float:
-    """The side of a grid's cells, or the spacing of a regular grid of points."""
+    """Return the side of the cells of a grid, or the spacing of a regular grid of points."""
     area = float(np.median(grid.geometry.area))
     if area > 0:
         return float(np.sqrt(area))
@@ -95,11 +95,12 @@ def _cell_size(grid) -> float:
 
 
 def _raster(grid, column: str, fill_value: float | None, cell: float | None = None):
-    """Cell values on a regular raster, and the raster's step.
+    """Convert the values of the cells to a regular raster; return the raster and its step.
 
-    A square grid (or a regular grid of points) maps one cell to one pixel. Other grids,
-    such as the hexagons of ``isochrone_grid``, are sampled at half their cell size: each
-    pixel takes the value of the nearest cell centre, within the cell.
+    In a square grid (or a regular grid of points), each cell corresponds to one pixel. The other
+    grids, such as the hexagons of ``isochrone_grid``, are sampled at half the size of their
+    cells. In this case, each pixel is assigned the value of the nearest cell centre, within the
+    cell.
     """
     centroids = grid.geometry.centroid
     cell = cell or _cell_size(grid)
@@ -156,35 +157,38 @@ def plot_surface(
     attribution: str | None = None,
     figsize=(8, 8),
 ):
-    """A grid's values as a smoothed surface with filled contours.
+    """Plot the values of a grid as a smoothed surface with filled contours.
 
-    The cell values are smoothed with a Gaussian filter of ``sigma`` cells and drawn in the
-    bands between ``levels``. With ``fill_value`` the empty cells count as that value (0 for
-    an access index, so the surface fades at the edge of the served area); without it they
-    are left out of the smoothing.
+    The values of the cells are smoothed with a Gaussian filter of ``sigma`` cells and then drawn
+    in the bands defined by ``levels``. When ``fill_value`` is provided, the empty cells are
+    assigned that value (e.g. 0 for an access index, so that the surface fades at the edge of the
+    served area). Otherwise, they are not considered in the smoothing.
 
     Parameters
     ----------
     grid
-        Grid cells with ``column``: squares (``create_square_grid``), hexagons
-        (``create_hex_grid``, the default of ``isochrone_grid``), or the points of a regular
-        grid, such as TfL's PTAL grid.
+        The grid cells, with ``column``. They can be squares (``create_square_grid``), hexagons
+        (``create_hex_grid``, the default in ``isochrone_grid``) or the points of a regular grid,
+        such as TfL's PTAL grid.
     levels
-        Band edges, increasing. Values below the first are not drawn; values above the last
-        are drawn with the colour of the last band if ``extend`` is ``"max"`` or ``"both"``.
+        The limits of the bands, in increasing order. The values below the first one are not
+        drawn. The values above the last one are drawn with the colour of the last band when
+        ``extend`` is ``"max"`` or ``"both"``.
     cell_size
-        The side of the cells or the spacing of the points; by default from the grid.
+        The side of the cells, or the spacing of the points. By default, it is obtained from the
+        grid.
     boundary
-        Polygons drawn as outlines, e.g. the study area.
+        The polygons to draw as outlines, e.g. the case-study area.
     streets
-        Lines drawn thin under the surface, e.g. the walking network.
+        The lines to draw under the surface, e.g. the walking network.
     overlays
-        ``(GeoDataFrame, kwargs)`` pairs drawn over the surface with ``GeoDataFrame.plot``,
-        e.g. the rail lines.
+        A list of ``(GeoDataFrame, kwargs)`` pairs to draw over the surface with
+        ``GeoDataFrame.plot``, e.g. the rail lines.
     dark
-        Black page with white text (the default), or white page with black text.
+        When ``True`` (the default), the background is black and the text is white; otherwise,
+        the background is white and the text is black.
     attribution
-        Text written small in the bottom left corner, e.g. ``OSM_ATTRIBUTION``.
+        The text to write in the bottom left corner, e.g. ``OSM_ATTRIBUTION``.
 
     Returns
     -------
@@ -264,10 +268,10 @@ def plot_surface(
 def plot_ptal_surface(
     ptal, column: str = "ai", *, levels=PTAL_LEVELS, label="PTAL access index", **kwargs
 ):
-    """The access index of ``compute_ptal`` as a smoothed surface, in the PTAL bands.
+    """Plot the access index computed by ``compute_ptal`` as a smoothed surface, in the PTAL bands.
 
-    Cells without service count as 0, so the surface fades at the edge of the served area.
-    Takes the keyword arguments of ``plot_surface``.
+    The value of the cells without service is 0, so that the surface fades at the edge of the
+    served area. The function accepts the keyword arguments of ``plot_surface``.
     """
     kwargs.setdefault("fill_value", 0.0)
     return plot_surface(ptal, column, levels, label=label, **kwargs)
@@ -276,10 +280,10 @@ def plot_ptal_surface(
 def plot_isochrones(
     grid, column: str = "time", *, levels=ISOCHRONE_LEVELS, label="Minutes", **kwargs
 ):
-    """Travel times of ``isochrone_grid`` as smoothed isochrone bands.
+    """Plot the travel times computed by ``isochrone_grid`` as smoothed isochrones.
 
-    Short times are red and long times blue; cells beyond the last level are not drawn.
-    Takes the keyword arguments of ``plot_surface``.
+    Short travel times are represented in red and long ones in blue. The cells beyond the last
+    level are not drawn. The function accepts the keyword arguments of ``plot_surface``.
     """
     kwargs.setdefault("cmap", "RdYlBu")
     kwargs.setdefault("extend", "neither")

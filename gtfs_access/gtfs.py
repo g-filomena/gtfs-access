@@ -1,4 +1,4 @@
-"""Reading GTFS feeds, service calendars, and route and stop GeoDataFrames."""
+"""Functions for reading GTFS feeds and their calendars, and for extracting routes and stops."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ _CHUNK_ROWS = 1_000_000  # rows of a table read at a time, when filtered
 
 
 def _read_csv(handle, keep=None) -> pd.DataFrame:
-    """Read a GTFS table as text; with ``keep``, in chunks, keeping the rows it selects."""
+    """Read a GTFS table as text. When ``keep`` is provided, read it in chunks and filter the rows."""
     if keep is None:
         return pd.read_csv(handle, dtype=str, low_memory=False)
     chunks = [
@@ -125,30 +125,33 @@ def read_feed(
     require_core_tables: bool = True,
     shapes: bool = True,
 ) -> dict[str, pd.DataFrame]:
-    """Read a GTFS ZIP archive or unzipped GTFS folder.
+    """Read a GTFS feed from a ZIP archive or from an unzipped folder.
 
     Parameters
     ----------
     path:
-        Path to a GTFS ``.zip`` archive or directory containing ``*.txt`` GTFS files.
+        The path of the GTFS ``.zip`` archive, or of the folder that contains the ``*.txt``
+        files.
     time_window:
-        If given, only the stop times arriving in ``[start, end)`` are kept, filtered while
-        reading: large feeds (a city's buses can have tens of millions of stop times) then
-        fit in memory. Results in that window are the same as with the whole feed.
+        When provided, only the stop times with an arrival in ``[start, end)`` are kept. They are
+        filtered while reading the file, so that large feeds fit in memory (the buses of a city
+        can have tens of millions of stop times). The results for this window are the same as
+        with the whole feed.
     require_core_tables:
-        If ``True``, raise an error when routes, trips, stops or stop_times are missing.
+        When ``True``, an error is raised if routes, trips, stops or stop_times are missing.
     shapes:
-        If ``False``, ``shapes.txt`` is not read and ``shapes`` is empty: it is often the
+        When ``False``, ``shapes.txt`` is not read and ``shapes`` is empty. This is often the
         largest table (millions of points in a national feed).
 
     Returns
     -------
     dict[str, pandas.DataFrame]
-        One DataFrame per GTFS table; missing optional tables are empty DataFrames. Stops carry
-        a WGS84 point ``geometry`` column. Times left blank at stops that are not timepoints
-        are interpolated (:func:`interpolate_stop_times`), and the trips of
-        ``frequencies.txt`` are turned into one trip per departure
-        (:func:`expand_frequencies`), so ``frequencies`` comes back empty.
+        One DataFrame for each GTFS table. The optional tables that are missing are returned as
+        empty DataFrames. The stops have a ``geometry`` column with points in WGS84. The times
+        that are blank at stops that are not timepoints are interpolated
+        (:func:`interpolate_stop_times`). The trips of ``frequencies.txt`` are converted into one
+        trip per departure (:func:`expand_frequencies`); for this reason, ``frequencies`` is
+        returned empty.
     """
     source = Path(path).expanduser().resolve()
     if not source.exists():
@@ -232,7 +235,7 @@ def read_feed(
 
 
 def _gtfs_text(table: pd.DataFrame) -> pd.DataFrame:
-    """A table as GTFS text: no geometry, and whole numbers without a decimal point."""
+    """Convert a table to GTFS text: without geometry, and with whole numbers without decimal point."""
     table = pd.DataFrame(table).drop(columns="geometry", errors="ignore")
     for column in table.columns:
         values = table[column]
@@ -244,11 +247,11 @@ def _gtfs_text(table: pd.DataFrame) -> pd.DataFrame:
 
 
 def write_feed(feed: Feed, path: str | Path) -> Path:
-    """Write a feed (as :func:`read_feed` returns) as a GTFS ZIP archive at ``path``.
+    """Write a feed, as returned by :func:`read_feed`, to a GTFS ZIP archive at ``path``.
 
-    Every non-empty table is written as ``<name>.txt``; the ``geometry`` of the stops is
-    left out, and numbers read as decimals (``stop_sequence``) are written whole. The same
-    feed always gives the same bytes. Returns the path.
+    Each table that is not empty is written as ``<name>.txt``. The ``geometry`` of the stops is
+    not included, and the numbers that were read as decimals (``stop_sequence``) are written as
+    whole numbers. The same feed always generates the same bytes. The function returns the path.
     """
     from zipfile import ZIP_DEFLATED, ZipInfo
 
@@ -268,9 +271,10 @@ def _blank(values: pd.Series) -> pd.Series:
 
 
 def minutes_to_gtfs_time(minutes) -> pd.Series:
-    """Minutes after midnight to GTFS ``HH:MM:SS`` times (hours may exceed 24), to the second.
+    """Convert minutes after midnight to GTFS ``HH:MM:SS`` times, rounded to the second.
 
-    Accepts a number or a Series; NaN gives a missing value.
+    The hours may exceed 24. The function accepts a number or a Series; NaN results in a missing
+    value.
     """
     scalar = np.isscalar(minutes)
     values = pd.Series([minutes] if scalar else minutes, dtype=float)
@@ -290,12 +294,13 @@ def minutes_to_gtfs_time(minutes) -> pd.Series:
 
 
 def interpolate_stop_times(stop_times: pd.DataFrame) -> pd.DataFrame:
-    """Fill the stop times left blank (stops that are not timepoints) by interpolation.
+    """Fill the stop times that are blank (stops that are not timepoints) by interpolation.
 
-    GTFS lets a feed give times only at timepoints. The blank ones are interpolated between
-    the nearest timed stops of the same trip, by ``shape_dist_traveled`` when the trip has it
-    at every stop, otherwise by stop order. Blanks with no timed stop after them (or before)
-    in the trip stay blank.
+    In GTFS, the times are only required at timepoints. The blank ones are interpolated between
+    the nearest stops of the same trip that have a time. The interpolation is based on
+    ``shape_dist_traveled``, when the trip has it at every stop, otherwise on the order of the
+    stops. The blank times that are not both preceded and followed by a stop with a time remain
+    blank.
     """
     if stop_times.empty or not {"arrival_time", "departure_time"} <= set(stop_times):
         return stop_times
@@ -337,10 +342,10 @@ def interpolate_stop_times(stop_times: pd.DataFrame) -> pd.DataFrame:
 def expand_frequencies(feed: Feed) -> dict[str, pd.DataFrame]:
     """Replace the trips of ``frequencies.txt`` with one trip per departure.
 
-    A trip listed in ``frequencies.txt`` is a template: it runs every ``headway_secs`` from
-    ``start_time`` to before ``end_time``, with the template's times shifted to each
-    departure. The copies have IDs ``<trip_id>#<HH:MM:SS>``. Returns a new feed with an
-    empty ``frequencies`` table; feeds without one are returned unchanged.
+    A trip listed in ``frequencies.txt`` is a template. It runs every ``headway_secs`` from
+    ``start_time`` until before ``end_time``, and its times are shifted to each departure. The
+    IDs of the new trips have the form ``<trip_id>#<HH:MM:SS>``. The function returns a new feed
+    with an empty ``frequencies`` table. The feeds without this table are returned unchanged.
     """
     feed = dict(feed)
     frequencies = feed.get("frequencies", pd.DataFrame())
@@ -397,9 +402,9 @@ def expand_frequencies(feed: Feed) -> dict[str, pd.DataFrame]:
 
 
 def gtfs_time_to_minutes(times):
-    """GTFS 'HH:MM:SS' times (hours may exceed 24) to minutes after midnight.
+    """Convert GTFS 'HH:MM:SS' times to minutes after midnight. The hours may exceed 24.
 
-    Accepts a string or a pandas Series; invalid values become NaN.
+    The function accepts a string or a pandas Series; invalid values become NaN.
     """
     series = pd.Series([times]) if np.isscalar(times) or times is None else pd.Series(times)
     # a timetable repeats a few thousand times millions of times: parse each once
@@ -418,7 +423,7 @@ def gtfs_time_to_minutes(times):
 
 
 def window_hours(time_window: TimeWindow | None) -> float:
-    """Length of a GTFS time window in hours (24 without a window); wraps past midnight."""
+    """Return the length of a GTFS time window in hours (24 without a window), also across midnight."""
     if not time_window:
         return 24.0
     start, end = (gtfs_time_to_minutes(value) for value in time_window)
@@ -429,8 +434,11 @@ def window_hours(time_window: TimeWindow | None) -> float:
 
 
 def _stop_time(stop_times: pd.DataFrame, column: str) -> pd.Series:
-    """``column`` of the stop times, falling back to the other of arrival/departure where blank
-    (GTFS allows both blank at stops that are not timepoints, but most feeds fill one)."""
+    """Return ``column`` (arrival or departure) of the stop times, or the other one where blank.
+
+    GTFS allows both to be blank at stops that are not timepoints, but most feeds provide at
+    least one.
+    """
     other = "departure_time" if column == "arrival_time" else "arrival_time"
     times = stop_times[column]
     if other in stop_times:
@@ -439,7 +447,7 @@ def _stop_time(stop_times: pd.DataFrame, column: str) -> pd.Series:
 
 
 def _spans_cross(first: np.ndarray, last: np.ndarray, time_window: TimeWindow) -> np.ndarray:
-    """Whether each span of minutes, ``first`` to ``last``, meets the window (any day)."""
+    """Check whether each interval of minutes, ``first`` to ``last``, meets the window."""
     start, end = (gtfs_time_to_minutes(value) % (24 * 60) for value in time_window)
 
     def inside(minutes):
@@ -467,9 +475,9 @@ def filter_stop_times_by_window(
     *,
     time_column: str = "arrival_time",
 ) -> pd.DataFrame:
-    """Keep the stop times whose ``time_column`` falls in ``[start, end)``.
+    """Keep the stop times whose ``time_column`` is in ``[start, end)``.
 
-    Times past midnight (e.g. ``25:10:00``) count as the same time of day.
+    The times past midnight (e.g. ``25:10:00``) are considered as the same time of day.
     """
     if not time_window:
         return stop_times.copy()
@@ -482,7 +490,7 @@ def filter_stop_times_by_window(
 
 
 def services_for_weekday(feed: Feed, weekday: str) -> set[str] | None:
-    """Service IDs running on a weekday according to ``calendar.txt`` (None without one)."""
+    """Return the IDs of the services that run on a weekday, from ``calendar.txt``, or None."""
     weekday = weekday.lower()
     if weekday not in WEEKDAYS:
         raise ValueError(f"weekday must be one of {WEEKDAYS}; got {weekday!r}")
@@ -493,10 +501,11 @@ def services_for_weekday(feed: Feed, weekday: str) -> set[str] | None:
 
 
 def services_on_date(feed: Feed, date: dt.date) -> set[str]:
-    """Service IDs running on ``date``, from ``calendar`` and ``calendar_dates``.
+    """Return the IDs of the services that run on ``date``.
 
-    ``calendar_dates`` exceptions are applied on top of ``calendar``: type 1 adds a service on
-    that date, type 2 removes it. Feeds with only ``calendar_dates`` are supported.
+    The function uses ``calendar`` and ``calendar_dates``. The exceptions in ``calendar_dates``
+    are applied to ``calendar``: type 1 adds a service on that date, while type 2 removes it. The
+    feeds that only include ``calendar_dates`` are also supported.
     """
     weekday = WEEKDAYS[date.weekday()]
     ymd = date.strftime("%Y%m%d")
@@ -523,10 +532,12 @@ def busiest_service_date(
     weekday: int | str = "wednesday",
     horizon: int = 60,
 ) -> dt.date:
-    """The ``weekday`` with most running services within ``horizon`` days of the feed start.
+    """Return the ``weekday`` with the highest number of services.
 
-    A representative date for analyses that need one service day: it avoids holidays and
-    calendar gaps that a fixed date may fall into. ``weekday`` is a name or 0 (Monday) to 6.
+    The function considers the dates within ``horizon`` days of the feed start. This date can be
+    used when the analysis requires one representative day. In fact, a fixed date may be a
+    holiday or fall into a gap of the calendar. ``weekday`` is a name or a number from 0 (Monday)
+    to 6.
     """
     if isinstance(weekday, str):
         weekday = WEEKDAYS.index(weekday.lower())
@@ -579,26 +590,32 @@ def common_service_date(
     start: dt.date | None = None,
     horizon: int = 60,
 ) -> dt.date:
-    """A ``weekday`` on which every feed runs a full service, to analyse them together.
+    """Return a ``weekday`` on which every feed runs a full service, to analyse the feeds together.
 
-    Feeds are published for a few weeks or months at a time, so a fixed date falls outside
-    them sooner or later. This picks, among the ``weekday`` dates that all feeds cover within
-    ``horizon`` days of ``start``, the one on which the feeds run the largest share of their
-    services: a holiday, with fewer, loses.
+    Feeds are usually published for a few weeks or months; therefore, a fixed date is sooner or
+    later outside their calendars. The function considers the dates, on the given ``weekday``,
+    that all the feeds cover within ``horizon`` days of ``start``. Among these, it returns the
+    one on which the feeds run the largest share of their services, so that holidays are avoided.
+
+    When ``start`` is not provided, the remaining dates of a feed may all be holidays (e.g. in
+    the last week of December). In this case, if any feed runs less than half of its usual
+    services, the function returns the most recent date with a full service, among the
+    ``horizon`` days before.
 
     Parameters
     ----------
     feeds
-        Paths of GTFS zips or folders, or feeds from :func:`read_feed`. Only their calendars
-        are read.
+        The paths of the GTFS zips or folders, or the feeds returned by :func:`read_feed`. Only
+        their calendars are read.
     weekday
-        A name, or 0 (Monday) to 6.
+        A name, or a number from 0 (Monday) to 6.
     start
-        The first date to consider: by default today, or the latest start of the feeds if
-        later. For feeds that have all ended (an archive), the latest start of the feeds;
-        when a feed ends before the next ``weekday``, the ``horizon`` days before it ends.
+        The first date to consider. By default, this is today, or the latest start of the feeds
+        when it comes later. When all the feeds have ended (e.g. in an archive), the latest start
+        of the feeds is used. When a feed ends before the next ``weekday``, the ``horizon`` days
+        before its end are considered.
     horizon
-        Days after ``start`` to consider.
+        The number of days to consider after ``start``.
 
     Returns
     -------
@@ -642,8 +659,18 @@ def common_service_date(
         raise ValueError(
             f"No {WEEKDAYS[weekday]} between {first} and {last} on which every feed runs"
         )
-    score = (counts / counts.max()).sum(axis=1)
-    return score.idxmax()
+
+    def fullest(counts: pd.DataFrame) -> dt.date:
+        return (counts / counts.max()).sum(axis=1).idxmax()
+
+    date = fullest(counts)
+    if start is None and first > latest_start:
+        # the days left in a feed may all be holidays (the last week of December)
+        since = max(latest_start, first - dt.timedelta(days=horizon))
+        past = running(since, first - dt.timedelta(days=1)).iloc[::-1]  # the most recent first
+        if not past.empty and (counts.loc[date] / past.max()).min() < 0.5:
+            date = fullest(past)
+    return date
 
 
 def filter_trips_by_services(
@@ -651,7 +678,7 @@ def filter_trips_by_services(
     stop_times: pd.DataFrame,
     service_ids: set[str] | Sequence[str] | None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Keep the trips (and their stop times) of the given service IDs; all if ``None``."""
+    """Keep the trips (and their stop times) of the given service IDs, or all of them when ``None``."""
     if service_ids is None:
         return trips.copy(), stop_times.copy()
     service_ids = {str(service_id) for service_id in service_ids}
@@ -699,10 +726,10 @@ def _service_ids(
 
 
 def stop_frequencies(stop_times: pd.DataFrame, hours: float = 1.0) -> pd.DataFrame:
-    """Trips serving each stop, by route (and direction, when known).
+    """Compute the number of trips that serve each stop, by route (and direction, when available).
 
-    Returns ``stop_id``, ``route_id``, ``route_type`` (and ``direction_id``), ``trips`` and
-    ``freq``, the trips per hour over a window of ``hours``.
+    The function returns ``stop_id``, ``route_id``, ``route_type`` (and ``direction_id``),
+    ``trips`` and ``freq``, that is, the trips per hour over a window of ``hours``.
     """
     required = {"stop_id", "route_id", "route_type", "trip_id"}
     missing = required - set(stop_times.columns)
@@ -723,7 +750,7 @@ def stop_frequencies(stop_times: pd.DataFrame, hours: float = 1.0) -> pd.DataFra
 
 
 def _with_trip_durations(trips: pd.DataFrame, stop_times: pd.DataFrame) -> pd.DataFrame:
-    """Trips with ``duration`` (minutes, first departure to last arrival)."""
+    """Add to the trips their ``duration`` (minutes from the first departure to the last arrival)."""
     ordered = stop_times.sort_values(["trip_id", "stop_sequence"])
     first = ordered.groupby("trip_id")["departure_time"].first()
     last = ordered.groupby("trip_id")["arrival_time"].last()
@@ -738,12 +765,13 @@ CIF_TRIP_ID = r"^[A-Z]?([A-Z]\d{5})\d{12}([PONC])$"
 
 
 def _drop_superseded_schedules(trips: pd.DataFrame) -> pd.DataFrame:
-    """Drop the permanent schedules of trains that run an overlay on the same date.
+    """Drop the permanent schedules of the trains that run an overlay on the same date.
 
-    In the National Rail timetable (CIF) a short-term overlay (STP ``O``, or a new schedule
-    ``N``) replaces, on its dates, the permanent schedule (``P``) of the same train. Feeds
-    converted from it can keep both, which doubles the trains on those dates. ``trips`` are
-    those running on one date; their IDs must all follow ``CIF_TRIP_ID``, or nothing changes.
+    In the National Rail timetable (CIF), a short-term overlay (STP ``O``, or a new schedule
+    ``N``) replaces the permanent schedule (``P``) of the same train on certain dates. The feeds
+    converted from this timetable may include both, so that the trains on those dates are counted
+    twice. ``trips`` should only include the trips of one date. The function has no effect unless
+    all their IDs follow ``CIF_TRIP_ID``.
     """
     if trips.empty:
         return trips
@@ -767,12 +795,12 @@ def _pattern_keys(trips: pd.DataFrame) -> list[str]:
 
 
 def _with_whole_patterns(trips: pd.DataFrame, stop_times: pd.DataFrame) -> pd.DataFrame:
-    """Trips with ``pattern`` (their stops, in order) and ``whole`` (the pattern they belong to).
+    """Add to the trips their ``pattern`` (the stops, in order) and their ``whole`` pattern.
 
-    The time window keeps only the stop times inside it, and the study area only the stops
-    inside it, so a trip can show part of its stops. Its ``whole`` is the longest pattern of
-    its route, direction and shape that contains its own; it takes the mean duration of the
-    trips that run that whole pattern, when there are any.
+    The time window only keeps the stop times inside it, and the study area only the stops inside
+    it. As a consequence, a trip may only include some of its stops. Its ``whole`` pattern is the
+    longest one, with the same route, direction and shape, that contains its own. When some trips
+    run the whole pattern, the trip is assigned their mean duration.
     """
     patterns = (
         stop_times.groupby("trip_id")["stop_id"]
@@ -805,7 +833,7 @@ def _with_whole_patterns(trips: pd.DataFrame, stop_times: pd.DataFrame) -> pd.Da
 
 
 def _geometries_from_stops(trips: pd.DataFrame, stop_times: pd.DataFrame) -> pd.DataFrame:
-    """Trip geometries from stop to stop, each trip drawn along its whole pattern."""
+    """Create the geometries of the trips from stop to stop, along their whole pattern."""
     points = stop_times[["trip_id", "stop_sequence", "geometry"]].dropna(subset=["geometry"])
     points = points.sort_values(["trip_id", "stop_sequence"])
     lines = points.groupby("trip_id")["geometry"].agg(list)
@@ -833,7 +861,7 @@ SHAPE_REPAIR_CRS = (
 
 
 def _repair_shapes(shapes: pd.DataFrame, stops: pd.DataFrame, pad: float = 0.05) -> pd.DataFrame:
-    """Repair, or leave out, the shapes lying away from the feed's stops."""
+    """Repair the shapes that are located away from the stops of the feed, or leave them out."""
     xs = stops.geometry.map(lambda point: point.x)
     ys = stops.geometry.map(lambda point: point.y)
     xmin, xmax, ymin, ymax = xs.min() - pad, xs.max() + pad, ys.min() - pad, ys.max() + pad
@@ -872,12 +900,13 @@ def _repair_shapes(shapes: pd.DataFrame, stops: pd.DataFrame, pad: float = 0.05)
 def _geometries_from_shapes(
     trips: pd.DataFrame, shapes: pd.DataFrame, stops: pd.DataFrame | None = None
 ) -> pd.DataFrame:
-    """Trip geometries from ``shapes.txt``.
+    """Create the geometries of the trips from ``shapes.txt``.
 
-    With ``stops``, shapes with a point farther than about 5 km (0.05 degrees) outside the
-    stops' bounding box are checked. When their coordinates are degrees that were converted
-    as if they were metres of a projected system (`SHAPE_REPAIR_CRS`), the conversion is
-    undone; otherwise they are left out, and their trips drawn from stop to stop.
+    When ``stops`` is provided, the function checks the shapes with a point that is more than
+    about 5 km (0.05 degrees) outside the bounding box of the stops. In some feeds, the
+    coordinates in degrees were converted as if they were metres of a projected system
+    (`SHAPE_REPAIR_CRS`); in this case, the conversion is reversed. The other shapes are left
+    out, and their trips are drawn from stop to stop.
     """
     if shapes.empty or "shape_id" not in trips:
         return pd.DataFrame(columns=[*trips.columns, "geometry"])
@@ -896,12 +925,12 @@ def _geometries_from_shapes(
 def _route_geometries(
     trips: pd.DataFrame, routes: pd.DataFrame, hours: float, stop_times: pd.DataFrame
 ) -> gpd.GeoDataFrame:
-    """One row per route variant, with its trips in the window and its frequency.
+    """Return one row per route variant, with its trips in the window and its frequency.
 
-    ``freq`` is the median, over the variant's stops, of the trips passing each stop in the
-    window, per hour. Counting the trips with any stop in the window would also count those
-    that started long before it or end soon after, and overstate the frequency by
-    (window + trip duration) / window.
+    ``freq`` is computed from the trips per hour that pass each stop of the variant in the
+    window, as the median over the stops. Counting all the trips with any stop in the window
+    would also include the ones that started long before it, or end soon after. The frequency
+    would therefore be overestimated by (window + trip duration) / window.
     """
     columns = ["route_id", "trips", "freq", "duration", "geometry"]
     if trips.empty:
@@ -955,39 +984,43 @@ def feed_to_gdfs(
     study_area=None,
     feed_name: str | None = None,
 ) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
-    """Routes and stops of a feed, with their service frequency in a time window.
+    """Extract the routes and the stops of a feed, with their frequency in a time window.
 
     Parameters
     ----------
     feed:
-        A feed as returned by :func:`read_feed`.
+        A feed returned by :func:`read_feed`.
     crs:
-        CRS of the outputs (projected, for distances in metres); WGS84 if ``None``.
+        The CRS of the outputs (projected, for distances in metres). When ``None``, WGS84 is
+        used.
     time_window:
-        ``(start, end)`` GTFS times; a stop time counts when its arrival falls in
-        ``[start, end)``. ``None`` takes the whole day.
+        The ``(start, end)`` GTFS times. A stop time is counted when its arrival is in ``[start,
+        end)``. When ``None``, the whole day is considered.
     weekday, date, service_ids:
-        The services counted: given IDs, those running on ``date`` (calendar plus
-        ``calendar_dates``), or those running on ``weekday`` in ``calendar``. All services
-        if none is given.
+        The services to consider: the given IDs, the ones that run on ``date`` (from the calendar
+        and ``calendar_dates``), or the ones that run on ``weekday`` according to ``calendar``.
+        When none of these is provided, all the services are considered.
     trip_id_patterns:
-        Regular expressions matched against ``trip_id``, for feeds that encode service days
-        in trip IDs rather than in a calendar.
+        Regular expressions for selecting the trips by ``trip_id``. They are useful for the feeds
+        that include the service days in the IDs of the trips rather than in a calendar.
     use_shapes:
-        Draw routes from ``shapes.txt`` when available, otherwise from stop to stop.
+        When ``True``, the routes are drawn from ``shapes.txt``, if available. Otherwise, they
+        are drawn from stop to stop.
     study_area:
-        A polygon in ``crs``: only stop times at stops inside it are counted.
+        A polygon in ``crs``. When provided, only the stop times at the stops inside it are
+        counted.
     feed_name:
-        Written to a ``feed`` column of both outputs, to tell feeds apart once combined.
+        The name written in the column ``feed`` of both outputs, to distinguish the feeds when
+        they are combined.
 
     Returns
     -------
     routes, stops:
-        ``routes``: one row per route variant (route, direction, shape) with ``trips`` (with
-        a stop in the window), ``freq`` (trips per hour past its stops: the median over
-        them), ``duration`` (mean trip minutes), ``pattern`` (its stop IDs in order,
-        joined by ``|``) and ``length``. ``stops``: one row per stop, route (and direction) with ``trips`` and
-        ``freq``.
+        ``routes`` contains one row per route variant (route, direction, shape), with ``trips``
+        (the ones with a stop in the window), ``freq`` (the trips per hour that pass its stops,
+        as the median over the stops), ``duration`` (mean duration of the trips, in minutes),
+        ``pattern`` (the IDs of its stops, in order, joined by ``|``) and ``length``. ``stops``
+        contains one row per stop and route (and direction), with ``trips`` and ``freq``.
     """
     hours = window_hours(time_window)
     feed = dict(feed)
@@ -1068,8 +1101,9 @@ def load_feeds(
 ) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
     """Read one or more GTFS feeds and combine their routes and stops (see :func:`feed_to_gdfs`).
 
-    ``feed_names`` default to the file names; the per-feed options are mappings keyed by
-    feed name or sequences in the order of ``paths``.
+    By default, ``feed_names`` are the names of the files. The options that refer to single feeds
+    can be provided as mappings, with the names of the feeds as keys, or as sequences, in the
+    order of ``paths``.
     """
     if feed_names is None:
         feed_names = [Path(path).stem for path in paths]
@@ -1109,7 +1143,7 @@ def load_feeds(
 
 
 def _direction_key(values: pd.Series) -> pd.Series:
-    """Direction IDs as text ("0", "1"), whether read as numbers or text; missing ones are "0"."""
+    """Return the direction IDs as text ("0", "1"), however they were read. Missing ones become "0"."""
     numeric = pd.to_numeric(values, errors="coerce")
     as_number = numeric.round().astype("Int64").astype("string")
     return values.astype("string").str.strip().where(numeric.isna(), as_number).fillna("0")
@@ -1118,7 +1152,7 @@ def _direction_key(values: pd.Series) -> pd.Series:
 def _stops_along_routes(
     routes: gpd.GeoDataFrame, stops: gpd.GeoDataFrame, max_distance: float
 ) -> list[list[tuple[float, object]]]:
-    """For each route, its stops within ``max_distance``: (position along the line, stop_id)."""
+    """Return, for each route, its stops within ``max_distance``: (position, stop_id)."""
     keys = [key for key in ("feed", "route_id", "direction_id") if key in routes and key in stops]
     stops = stops.to_crs(routes.crs).reset_index(drop=True)
     stop_keys = stops[keys].copy()
@@ -1157,11 +1191,12 @@ def _stops_along_routes(
 
 
 def _stops_in_order(line, stop_ids: list[str], located: dict, max_distance: float) -> list:
-    """The stops of a pattern along its line, each at its first passage after the last one.
+    """Place the stops of a pattern along its line, one after the other.
 
-    Projecting each stop on the whole line would place a stop served twice (a loop, a
-    route that comes back along the same street) at one of its passages only; following
-    the pattern places each call in turn.
+    Each stop is placed at its first passage after the previous one. A stop can be served twice,
+    for example in a loop or when a route returns along the same street. If each stop was
+    projected on the entire line, it would only be placed at one of its passages. For this
+    reason, the function follows the pattern and places the calls one by one.
     """
     along: list[tuple[float, object]] = []
     position = 0.0
@@ -1187,10 +1222,10 @@ def _stops_in_order(line, stop_ids: list[str], located: dict, max_distance: floa
 
 
 def _close_loop(line, along: list, near: gpd.GeoDataFrame, max_distance: float) -> list:
-    """On a circular route, the stop at the start is also its last stop.
+    """Add the first stop of a circular route also as its last stop.
 
-    A stop projects once on a line, at its first passage: on a route that ends where it
-    starts, the stop there would only open it, and the last segment would be lost.
+    A stop is only projected once on a line, at its first passage. When a route ends where it
+    starts, this stop would only be the first one and the last segment would be lost.
     """
     if len(along) < 2 or line.length <= 2 * max_distance:
         return along
@@ -1210,25 +1245,34 @@ def split_routes_at_stops(
     *,
     max_distance: float = 50.0,
 ) -> gpd.GeoDataFrame:
-    """Split routes into one segment per pair of consecutive stops.
+    """Split the routes into one segment for each pair of consecutive stops.
 
-    The stops of a route are those of ``stops_gdf`` (as returned by :func:`load_feeds`) with
-    its ``route_id`` (and ``direction_id`` and ``feed``, when both have them) within
-    ``max_distance`` of its line, in their order along it. Without ``stops_gdf``, the
-    vertices of the line stand for the stops, as in routes drawn from stop to stop
-    (``use_shapes=False``). Routes from :func:`load_feeds` carry their ``pattern`` (the
-    stop IDs in order, joined by ``|``): their stops are placed in that order, each at its
-    first passage after the previous one, so that loops and routes that serve a stop twice
-    keep every call. Without it, each stop is placed where it is nearest to the line; on a
-    circular route, the stop where it starts is then also its last.
+    The stops of each route are identified as follows:
 
-    Each segment keeps the route's columns, plus ``route_index`` (the route's position in
-    ``routes_gdf``), ``seq`` (the segment's position along the route), ``from_stop`` and
-    ``to_stop``, ``route_length``, ``length`` and, when the route has a ``duration``,
-    ``time``: minutes, the duration prorated by length between the first and last stops.
-    The ``duration`` of :func:`load_feeds` covers the stops in its study area and time
-    window, so ``stops_gdf`` should come from the same call. GTFS times are in whole
-    minutes: a duration of 0 counts as half a minute.
+    - When ``stops_gdf`` is provided (as returned by :func:`load_feeds`), the function uses the
+      stops with the ``route_id`` of the route (and its ``direction_id`` and ``feed``, when
+      available in both) that are within ``max_distance`` of its line, in their order along it.
+    - When it is not provided, the vertices of the line are used as stops. This is appropriate
+      for the routes drawn from stop to stop (``use_shapes=False``).
+
+    The routes returned by :func:`load_feeds` include their ``pattern`` (the IDs of the stops, in
+    order, joined by ``|``). In this case, the stops are placed in that order, each at its first
+    passage after the previous one. Therefore, loops and routes that serve a stop twice keep all
+    their calls. Without the pattern, each stop is placed at the point of the line that is
+    nearest to it; on a circular route, the first stop is also used as the last one.
+
+    Each segment keeps the columns of the route, with the addition of:
+
+    - ``route_index``: the position of the route in ``routes_gdf``;
+    - ``seq``: the position of the segment along the route;
+    - ``from_stop`` and ``to_stop``;
+    - ``route_length`` and ``length``;
+    - ``time``, when the route has a ``duration``: the minutes obtained by dividing the duration
+      between the first and the last stop in proportion to the length of the segments.
+
+    The ``duration`` computed by :func:`load_feeds` refers to the stops within its study area and
+    time window; therefore, ``stops_gdf`` should be obtained from the same call. Since GTFS times
+    are in whole minutes, a duration of 0 is considered as half a minute.
     """
     if routes_gdf.empty:
         return routes_gdf.copy()
@@ -1291,7 +1335,7 @@ def split_routes_at_stops(
 
 
 def _cut_line(line: LineString, cuts: list[tuple[float, float]]) -> list[LineString]:
-    """The pieces of ``line`` between each pair of distances along it (as ``substring``)."""
+    """Cut ``line`` at each pair of distances along it, and return the parts (as ``substring``)."""
     coords = np.asarray(line.coords)[:, :2]
     steps = np.hypot(*np.diff(coords, axis=0).T)
     cumulative = np.r_[0.0, np.cumsum(steps)]

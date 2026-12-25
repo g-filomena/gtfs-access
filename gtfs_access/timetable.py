@@ -1,18 +1,19 @@
-"""Travel times on the timetable: when the vehicles actually leave, rather than expected waits.
+"""Travel times based on the timetable, i.e. on the actual departures rather than on expected waits.
 
-:func:`build_multiplex` charges half the headway of each route as the wait: a fair average,
-but blind to timed connections, to gaps in service and to the time of departure.
-:func:`timetable_travel_time_matrix` instead follows the trips of a day, as journey
-planners do, from each origin at every ``step`` minutes of a departure window, and gives
-the median (and other percentiles) of the travel times to each destination.
+In :func:`build_multiplex`, the waiting time is half the headway of each route. This is a
+reasonable average, but it does not consider timed connections, gaps in the service and the time
+of departure. :func:`timetable_travel_time_matrix`, instead, follows the trips of a day, as
+journey planners do. The journeys start from each origin every ``step`` minutes within a
+departure window, and the function returns the median (and other percentiles) of the travel times
+to each destination.
 
-Two backends give the same table:
+Choose between the following backends, which return the same table:
 
-- ``"raptor"`` (the default): RAPTOR (Delling, Pajor and Werneck, 2015), in NumPy, on the
-  walking network given (as :func:`walk_network` returns);
-- ``"r5py"``: Conveyal's R5 through r5py (``pip install gtfs-access[r5]``; it needs Java 21
-  and an OpenStreetMap ``.pbf`` extract of the area). R5 routes walking on its own
-  network, built from the extract, and departs every minute of the window.
+- ``"raptor"`` (the default) is an implementation of RAPTOR (Delling, Pajor and Werneck, 2015) in
+  NumPy. It uses the walking network provided by the user (as returned by :func:`walk_network`).
+- ``"r5py"`` uses Conveyal's R5 through r5py (``pip install gtfs-access[r5]``). It requires Java
+  21 and an OpenStreetMap ``.pbf`` extract of the area. R5 builds its own walking network from
+  the extract, and the journeys start every minute of the window.
 """
 
 from __future__ import annotations
@@ -60,7 +61,7 @@ class _Pattern:
 
 
 def _fifo_groups(departures: np.ndarray, arrivals: np.ndarray) -> list[np.ndarray]:
-    """Split the trips of a pattern (sorted by first departure) into groups none overtakes in."""
+    """Divide the trips of a pattern (sorted by first departure) into groups without overtaking."""
     if (np.diff(departures, axis=0) >= 0).all() and (np.diff(arrivals, axis=0) >= 0).all():
         return [np.arange(len(departures))]
     groups: list[list[int]] = []
@@ -88,7 +89,10 @@ _MARGIN = 180.0  # minutes read beyond the window, so that the trips crossing it
 
 
 def _wheelchair_ok(codes: pd.Series, wheelchair) -> pd.Series:
-    """Usable in a wheelchair: GTFS 1 is yes, 2 no, 0 or blank unknown (usable unless strict)."""
+    """Check the GTFS wheelchair values: 1 is accessible, 2 is not, 0 or blank is unknown.
+
+    The unknown ones are considered as accessible, unless the option is ``"strict"``.
+    """
     return codes.eq(1) if wheelchair == "strict" else codes.ne(2)
 
 
@@ -99,7 +103,7 @@ def _wheelchair_codes(table: pd.DataFrame, column: str) -> pd.Series:
 
 
 def _stop_wheelchair(stops: pd.DataFrame) -> pd.Series:
-    """``wheelchair_boarding`` of each stop, or its station's where unknown (as GTFS says)."""
+    """Return ``wheelchair_boarding`` of each stop or, when unknown, of its station (as in GTFS)."""
     own = _wheelchair_codes(stops, "wheelchair_boarding")
     if "parent_station" in stops:
         by_id = pd.Series(own.to_numpy(), index=stops["stop_id"].astype(str))
@@ -110,17 +114,19 @@ def _stop_wheelchair(stops: pd.DataFrame) -> pd.Series:
 
 
 def _read_timetable(feeds, date: dt.date, window: tuple[float, float], wheelchair=False):
-    """The stops, the stop times, the trips and the listed transfers of ``feeds``.
+    """Read the stops, the stop times, the trips and the listed transfers of ``feeds``.
 
-    The stop times are those of the trips running on ``date`` that cross ``window``. Trips
-    are kept whole: cut at the window, each would follow a sequence of stops of its own,
-    and RAPTOR scans each sequence (pattern) once per round. The trips of the day before
-    count too, at their times past midnight (``25:10:00`` is 01:10 on ``date``): the night
-    buses of the evening before, a train that left before midnight. When ``window`` runs
-    past midnight, so do the trips of the day after, 24 hours later (its ``00:20:00`` is
-    ``24:20:00`` on ``date``). With ``wheelchair``,
-    the trips and stops known not to be accessible are left out (``"strict"``: all but
-    those known to be).
+    The stop times refer to the trips that run on ``date`` and cross ``window``. The trips are
+    kept entirely. In fact, if they were cut at the window, each of them would have its own
+    sequence of stops (pattern), and RAPTOR scans every pattern once per round.
+
+    The trips of the day before are also included, with their times past midnight (``25:10:00``
+    is 01:10 on ``date``), e.g. night buses, or a train that left before midnight. When
+    ``window`` continues past midnight, the trips of the day after are included as well, 24 hours
+    later (``00:20:00`` becomes ``24:20:00`` on ``date``).
+
+    When ``wheelchair`` is true, the trips and the stops that are known not to be accessible are
+    left out. With ``"strict"``, only the ones that are known to be accessible are kept.
     """
     start, end = window
     gtfs_window = None
@@ -266,14 +272,14 @@ def _read_timetable(feeds, date: dt.date, window: tuple[float, float], wheelchai
 
 
 def _column(frame: pd.DataFrame, name: str) -> pd.Series:
-    """A column of ``frame``, or one of NaN when it has none."""
+    """Return a column of ``frame``, or a column of NaN when it does not exist."""
     return frame[name] if name in frame else pd.Series(np.nan, index=frame.index)
 
 
 def _station_rules(rules: pd.DataFrame, stops: pd.DataFrame) -> pd.DataFrame:
-    """Transfer rules by stop, those given for a station applied to each of its stops.
+    """Return the transfer rules by stop. The rules of a station are applied to each of its stops.
 
-    A rule for a stop is more specific than one for its station, and wins over it.
+    When a stop has its own rule, this prevails over the one of its station.
     """
     if "parent_station" not in stops:
         return rules
@@ -298,7 +304,7 @@ def _station_rules(rules: pd.DataFrame, stops: pd.DataFrame) -> pd.DataFrame:
 
 
 def _patterns(stop_times: pd.DataFrame, stop_index: pd.Index) -> list[_Pattern]:
-    """Group the trips by their sequence of stops, as RAPTOR's routes, FIFO within each."""
+    """Group the trips by sequence of stops (the routes of RAPTOR), without overtaking."""
     stop_times = stop_times.sort_values(["trip", "sequence"]).copy()
     stop_times["s"] = stop_index.get_indexer(stop_times["stop"])
     grouped = stop_times.groupby("trip", sort=False)
@@ -339,10 +345,11 @@ def _patterns(stop_times: pd.DataFrame, stop_index: pd.Index) -> list[_Pattern]:
 
 
 def _min_plus(labels, source, target, weight, width: int, *, active=None, budget=1.0e7):
-    """``out[q, t] = min over edges (s, t, w) of labels[q, s] + w``; inf where no edge.
+    """Compute ``out[q, t] = min over edges (s, t, w) of labels[q, s] + w``.
 
-    The edges are sorted by target; with ``active`` (a mask of the sources), only those
-    from active sources count. They are taken in blocks of about ``budget`` values.
+    The result is inf when there is no edge. The edges are sorted by target. When ``active`` is
+    provided (a mask of the sources), only the edges from the active sources are considered. The
+    edges are processed in blocks of about ``budget`` values.
     """
     out = np.full((labels.shape[0], width), np.inf)
     if active is not None:
@@ -370,12 +377,12 @@ def _sorted_edges(frame: pd.DataFrame, minutes: pd.Series):
 
 
 def _raptor(access, patterns, transfers, departures, max_rides, deadline, n_stops, slack=0.0):
-    """Earliest arrival at every stop, for each query (row of ``access``), with RAPTOR.
+    """Compute the earliest arrival at every stop, for each query (row of ``access``), with RAPTOR.
 
-    Each round scans the patterns that serve a stop improved in the round before (marked),
-    from the first such stop, for the queries that marked one: the others would only find
-    the arrivals of the round before again. A trip is boarded ``slack`` minutes or more
-    after reaching its stop.
+    Each round only scans the patterns that serve a stop whose arrival improved in the previous
+    round (marked), starting from the first of these stops, and only for the queries that marked
+    one. The others would obtain the same arrivals as in the previous round. A trip can be
+    boarded ``slack`` minutes or more after reaching its stop.
     """
     best = departures[:, None] + access
     marks = np.isfinite(best)
@@ -424,11 +431,12 @@ def _raptor(access, patterns, transfers, departures, max_rides, deadline, n_stop
 
 
 def _prune(access, patterns, transfers, egress, start, deadline, max_rides, n_stops, slack):
-    """Drop the stops that no query reaches in time, and the patterns left with one stop.
+    """Drop the stops that no query can reach in time, and the patterns left with one stop.
 
-    One relaxed query, leaving at the first departure with the shortest access walk to every
-    stop, arrives everywhere no later than any real query: a stop it does not reach by the
-    last deadline is out of reach for all.
+    The function runs one query with less strict conditions: it leaves at the first departure,
+    with the shortest access walk to every stop. This query arrives at each stop no later than
+    any actual query. Therefore, the stops that it does not reach by the last deadline cannot be
+    reached by any other query.
     """
     shortest = np.full(n_stops, np.inf)
     np.minimum.at(shortest, access[0], access[1])
@@ -472,11 +480,11 @@ def _prune(access, patterns, transfers, egress, start, deadline, max_rides, n_st
 
 @dataclass(repr=False)
 class Timetable:
-    """A day's timetable on a walking network, prepared for routing by :func:`prepare_timetable`.
+    """The timetable of a day on a walking network, as returned by :func:`prepare_timetable`.
 
-    Reading the feeds, grouping the trips and finding the walks between stops is done once;
-    :func:`timetable_travel_time_matrix`, :func:`timetable_itinerary` and
-    :func:`timetable_isochrone_grid` then route on it at any time within ``span``.
+    The feeds are read, the trips are grouped and the walks between stops are computed only once.
+    Afterwards, :func:`timetable_travel_time_matrix`, :func:`timetable_itinerary` and
+    :func:`timetable_isochrone_grid` can use the timetable for any time within ``span``.
     """
 
     date: dt.date
@@ -504,11 +512,11 @@ class Timetable:
 def _listed_transfers(
     footpaths, listed, stop_index, nodes, edges, snapped, metres, node_id, to_minutes
 ):
-    """The walks between stops, with the transfers of ``transfers.txt``.
+    """Combine the walks between stops with the transfers listed in ``transfers.txt``.
 
-    Type 3 (not possible) removes a walk; types 0, 1 and 2 make sure there is one, however
-    far (up to ``metres``), and type 2 makes it last ``min_transfer_time`` at least.
-    Transfers at a single stop are left out: RAPTOR's ``board_slack`` stands for them.
+    Type 3 (not possible) removes a walk. Types 0, 1 and 2 ensure that there is one, up to
+    ``metres``; with type 2, the walk lasts at least ``min_transfer_time``. The transfers at the
+    same stop are left out, since ``board_slack`` is used for them in RAPTOR.
     """
     if listed.empty:
         return footpaths
@@ -555,36 +563,43 @@ def prepare_timetable(
     wheelchair: bool | str = False,
     node_id: str = "nodeID",
 ) -> Timetable:
-    """Read a day's timetable and place it on the walking network, once, for routing.
+    """Read the timetable of a day and place its stops on the walking network.
+
+    Use this function when the same timetable is needed for more than one computation, so that
+    the feeds are only read once.
 
     Parameters
     ----------
     feeds
-        GTFS archives or folders, or feeds already read (``read_feed``). The trips of the
-        day before ``date`` count at their times past midnight (``25:10:00`` is 01:10).
+        The GTFS archives or folders, or the feeds returned by ``read_feed``. The trips of the
+        day before ``date`` are also included, with their times past midnight (``25:10:00`` is
+        01:10).
     nodes_gdf, edges_gdf
-        The walking network (as :func:`walk_network` returns: edges with ``u`` and ``v``),
-        in a projected CRS. Stops (and later origins and destinations) are placed on their
-        nearest street, and the way to it is walked; not on the network's islands (parts
-        with less than 1% of its nodes, or 40), from which nothing is reached.
+        The walking network, in a projected CRS, as returned by :func:`walk_network` (the edges
+        need ``u`` and ``v``). The stops, and later the origins and the destinations, are placed
+        on their nearest street, and the walk to the street is included. The small disconnected
+        parts of the network (less than 1% of the nodes, or 40 nodes) are not considered, since
+        nothing can be reached from them.
     date
-        The day; by default, a weekday on which all the feeds run in full
+        The service date. By default, a weekday on which all the feeds run a full service
         (:func:`common_service_date`).
     start, end
-        The trips running between these times (GTFS times or minutes after midnight) are
-        kept: routing then works for journeys within them, departures and arrivals.
+        The times (GTFS times or minutes after midnight) between which the trips are kept. The
+        journeys computed from this timetable, from departure to arrival, have to be within these
+        times.
     walking_speed
-        Metres per hour (4.8 km/h, as PTAL).
+        The walking speed, in metres per hour (4.8 km/h, as in PTAL).
     transfer_distance
-        The longest walk between two stops, in metres, to change. The transfers of
-        ``transfers.txt`` are added however far (up to 1 km more), at their
-        ``min_transfer_time`` if longer, and those marked impossible removed.
+        The longest walk between two stops when changing, in metres. The transfers listed in
+        ``transfers.txt`` are also included when they are longer (up to 1 km more), and they last
+        at least ``min_transfer_time``. The ones marked as impossible are removed.
     wheelchair
-        ``True`` leaves out the stops and trips known not to be accessible
-        (``wheelchair_boarding`` and ``wheelchair_accessible`` 2, a stop taking its
-        station's when unknown); ``"strict"`` keeps only those known to be (1). Either
-        also walks without steps, on :func:`step_free` edges (a warning says so when the
-        edges have no ``highway`` column to tell).
+        When ``True``, the stops and the trips that are known not to be accessible are left out
+        (``wheelchair_boarding`` and ``wheelchair_accessible`` equal to 2; when the value of a
+        stop is unknown, the one of its station is used). With ``"strict"``, only the ones that
+        are known to be accessible (1) are kept. In both cases, the walks avoid steps (see
+        :func:`step_free`). When the edges have no ``highway`` column, the steps cannot be
+        identified and a warning is raised.
     """
     feeds = list(feeds)
     if date is None:
@@ -655,7 +670,7 @@ def _window(departure, window: float) -> tuple[float, float]:
 
 
 def _as_points(places, crs) -> gpd.GeoDataFrame:
-    """Places as a GeoDataFrame: a geometry (in ``crs``), a GeoSeries or a GeoDataFrame."""
+    """Convert places (a geometry in ``crs``, a GeoSeries or a GeoDataFrame) to a GeoDataFrame."""
     if isinstance(places, BaseGeometry):
         return gpd.GeoDataFrame(geometry=[places], crs=crs)
     if isinstance(places, gpd.GeoSeries):
@@ -670,7 +685,7 @@ def _ends_of(timetable: Timetable, points: gpd.GeoDataFrame) -> pd.DataFrame:
 def _access(
     timetable: Timetable, snapped_origins, snapped_destinations, origins, destinations, walk_limit
 ):
-    """Walks from the origins to the stops, from the stops to the destinations, and between."""
+    """Compute the walks between origins and stops, stops and destinations, and between both."""
     tt = timetable
     to_minutes = 60.0 / tt.walking_speed
     access = _walks(tt.nodes, tt.edges, snapped_origins, tt.snapped_stops, walk_limit, tt.node_id)
@@ -813,9 +828,9 @@ def _query(
 
 
 def _summarise(times: np.ndarray, percentiles: Sequence[int], max_time: float) -> dict:
-    """Percentiles over the departures (axis 1) of origins x departures x destinations.
+    """Compute the percentiles over the departures (axis 1) of origins x departures x destinations.
 
-    A time over ``max_time`` counts as not reached, however close: as with no route.
+    The travel times over ``max_time`` are considered as not reached, as when there is no route.
     """
     finite = np.where(times <= max_time, times, 1.0e9)
     values = np.percentile(finite, list(percentiles), axis=1, method="linear")
@@ -854,56 +869,61 @@ def timetable_travel_time_matrix(
     chunk_size: int | None = None,
     n_jobs: int = 1,
 ) -> pd.DataFrame:
-    """Travel times on the timetable, in minutes, from each origin to each destination.
+    """Compute the travel times on the timetable, in minutes, from each origin to each destination.
 
-    Leaving each origin every ``step`` minutes from ``departure`` for ``window`` minutes,
-    the earliest arrival at each destination is found with walks and up to ``max_rides``
-    rides on the trips that run on ``date``; the travel times are then summarised over the
-    departures by their ``percentiles``. A destination reached on foot alone counts too.
+    The journeys start from each origin every ``step`` minutes, from ``departure`` and for
+    ``window`` minutes. For each of them, the function finds the earliest arrival at each
+    destination, with walks and up to ``max_rides`` rides on the trips that run on ``date``. The
+    travel times are then summarised over the departures through their ``percentiles``. The
+    destinations that can be reached on foot are also included.
 
     Parameters
     ----------
     feeds
-        A :class:`Timetable` (:func:`prepare_timetable`), to route on it again without
-        reading the feeds; or GTFS archives or folders, or feeds already read
-        (``read_feed``), as for :func:`prepare_timetable` (``"r5py"`` gets feeds already
-        read written to a temporary archive).
+        A :class:`Timetable` returned by :func:`prepare_timetable`, so that the feeds are not
+        read again. Alternatively, the GTFS archives or folders, or the feeds returned by
+        ``read_feed``, as in :func:`prepare_timetable`. With ``"r5py"``, the feeds already read
+        are written to a temporary archive.
     nodes_gdf, edges_gdf
-        The walking network, as for :func:`prepare_timetable`. Not used with a
-        :class:`Timetable` (which has its own) nor by ``"r5py"``.
+        The walking network, as in :func:`prepare_timetable`. It is not needed with a
+        :class:`Timetable`, which includes its own, or with ``"r5py"``.
     origins, destinations
-        Points, or polygons at their centroid (grid cells); identified by their index.
+        Points, or polygons (e.g. grid cells), whose centroids are used. They are identified by
+        their index.
     date, walking_speed, transfer_distance, wheelchair
-        As for :func:`prepare_timetable`; a :class:`Timetable` has its own.
+        See :func:`prepare_timetable`. A :class:`Timetable` already includes its own values.
     departure, window, step
-        The first departure (a GTFS time or minutes after midnight), the minutes of the
-        window, and the minutes between departures (R5 departs every minute). Several
-        departures (``["07:30:00", "12:00:00", "18:00:00"]``) give a window each, told
-        apart by a ``departure`` column: how accessibility changes through the day.
+        The first departure (a GTFS time or minutes after midnight), the length of the window and
+        the interval between departures, in minutes (with R5, there is a departure every minute).
+        When several departures are provided (``["07:30:00", "12:00:00", "18:00:00"]``), one
+        window is computed for each of them, and the column ``departure`` is added to the result.
+        This makes it possible to analyse how accessibility changes during the day.
     max_time, max_rides
-        The longest trip, in minutes, and the most rides in it.
+        The longest travel time, in minutes, and the maximum number of rides.
     board_slack
-        Minutes between reaching a stop and boarding a trip there, as R5's (1).
+        The minutes between reaching a stop and boarding a trip there (1, as in R5).
     max_walk
-        The longest walk, in metres, to the first stop, from the last stop, or on foot alone;
-        by default as far as ``max_time`` allows.
+        The longest walk, in metres, to the first stop, from the last stop, or entirely on foot.
+        By default, it is only limited by ``max_time``.
     percentiles
-        Of the travel times over the departures; 50 gives ``time``, others
-        ``time_p<percentile>``.
+        The percentiles of the travel times over the departures. The column of the 50th is
+        ``time``; the others are named ``time_p<percentile>``.
     backend
-        ``"raptor"`` or ``"r5py"`` (which needs ``osm_pbf``). r5py keeps a copy of each
-        file it reads under the file's name, and reads that copy again: give a changed
-        extract or GTFS file a new name (feeds already read are named by their contents).
+        ``"raptor"`` or ``"r5py"``. The latter requires ``osm_pbf``. r5py keeps a copy of each
+        file under the name of the file, and then reads that copy. Therefore, when an extract or
+        a GTFS file changes, the user should also change its name. The feeds already read are
+        named on the basis of their content.
     chunk_size, n_jobs
-        The origins routed at once, which bounds memory (chosen from the network if
-        ``None``), and how many chunks are routed in parallel threads.
+        The number of origins processed at once, which limits the memory needed (when ``None``,
+        it is chosen on the basis of the network), and the number of chunks processed in parallel
+        threads.
 
     Returns
     -------
     pandas.DataFrame
-        ``origin``, ``destination`` (index labels), ``departure`` with several departures,
-        and the percentile columns, for the pairs reached within ``max_time`` at any of
-        them (NaN at the others).
+        ``origin`` and ``destination`` (index labels), ``departure`` when several departures are
+        provided, and the columns of the percentiles. The table includes the pairs that are
+        reached within ``max_time`` in at least one of the percentiles (the others are NaN).
     """
     percentiles = [int(p) for p in percentiles]
     percentiles = sorted(set(percentiles) | ({50} if len(percentiles) == 0 else set()))
@@ -993,11 +1013,11 @@ def _labelled(frames, departures, several: bool) -> pd.DataFrame:
 
 
 def _raptor_paths(access, patterns, transfers, departure, max_rides, deadline, slack):
-    """RAPTOR for one query, as :func:`_raptor`, keeping how each stop was reached.
+    """Run RAPTOR for one query, as in :func:`_raptor`, and keep how each stop was reached.
 
-    Returns, for each round, the arrivals after the rides and after the walks, and the
-    rides (pattern, trip, boarding and alighting columns) and walks (from which stop, how
-    many minutes) that set them.
+    For each round, the function returns the arrivals after the rides and after the walks. It
+    also returns the rides (pattern, trip, boarding and alighting columns) and the walks (the
+    previous stop and the minutes) that correspond to them.
     """
     n_stops = len(access)
     best = departure + access
@@ -1064,31 +1084,33 @@ def timetable_itinerary(
     board_slack: float = 1.0,
     max_walk: float | None = None,
 ) -> pd.DataFrame:
-    """The fastest journey from ``origin`` to ``destination`` leaving at ``departure``, leg by leg.
+    """Return the fastest journey from ``origin`` to ``destination``, leg by leg.
 
-    The journey :func:`timetable_travel_time_matrix` times, with the fewest rides among the
-    fastest: to see which routes a travel time stands for, or why it differs from another
-    planner's.
+    The journey leaves at ``departure``. It is the one considered in
+    :func:`timetable_travel_time_matrix`. When several journeys are equally fast, the one with
+    the fewest rides is returned. The function is useful for identifying the routes behind a
+    travel time, or the reasons for a difference with another journey planner.
 
     Parameters
     ----------
     timetable
-        From :func:`prepare_timetable`.
+        The timetable returned by :func:`prepare_timetable`.
     origin, destination
-        A point (a geometry in the network's CRS, or a GeoDataFrame or GeoSeries of one).
+        A point (a geometry in the CRS of the network, or a GeoDataFrame or GeoSeries with one
+        point).
     departure
-        A GTFS time or minutes after midnight.
+        A GTFS time, or minutes after midnight.
     max_time, max_rides, board_slack, max_walk
-        As for :func:`timetable_travel_time_matrix`.
+        See :func:`timetable_travel_time_matrix`.
 
     Returns
     -------
     pandas.DataFrame
-        One row per leg: ``mode`` (``walk`` or the route's mode), ``route`` (its short name),
-        ``trip_id``, ``headsign``, ``from`` and ``to`` (stop names; ``origin`` and
-        ``destination`` at the ends), ``departure`` and ``arrival`` (GTFS times),
-        ``minutes`` and ``wait`` (minutes at the stop before a ride). Empty if
-        ``destination`` is not reached within ``max_time``.
+        One row per leg, with ``mode`` (``walk`` or the mode of the route), ``route`` (its short
+        name), ``trip_id``, ``headsign``, ``from`` and ``to`` (names of the stops; ``origin`` and
+        ``destination`` at the ends), ``departure`` and ``arrival`` (GTFS times), ``minutes`` and
+        ``wait`` (the minutes at the stop before a ride). The table is empty when ``destination``
+        is not reached within ``max_time``.
     """
     tt = timetable
     start = _minutes(departure)
@@ -1210,13 +1232,14 @@ def timetable_isochrone_grid(
     percentiles: Sequence[int] = (50,),
     n_jobs: int = 1,
 ) -> gpd.GeoDataFrame:
-    """Travel time on the timetable from the nearest origin to each cell of a grid.
+    """Compute the travel times on the timetable from the nearest origin to each cell of a grid.
 
-    As :func:`isochrone_grid`, but leaving every ``step`` minutes of the window and timing
-    each journey on the timetable, as :func:`timetable_travel_time_matrix`: the grid of
-    hexagons or squares of ``side_length`` covers the cells crossed by a street (within
-    ``study_area``), and each cell gets the percentiles of the time to its centre from the
-    origin that is fastest at each, NaN beyond ``max_time``.
+    The function is similar to :func:`isochrone_grid`, but the journeys start every ``step``
+    minutes of the window and are based on the timetable, as in
+    :func:`timetable_travel_time_matrix`. The grid (hexagons or squares with side
+    ``side_length``) covers the cells that are crossed by a street, within ``study_area`` when
+    provided. For each departure, the fastest origin is considered. Each cell is assigned the
+    percentiles of the travel time to its centre, or NaN beyond ``max_time``.
     """
     if shape not in {"hex", "square"}:
         raise ValueError("shape must be 'hex' or 'square'")
@@ -1251,7 +1274,7 @@ def timetable_isochrone_grid(
 
 
 def _with_stop_times(feed: Mapping[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
-    """The feed without the trips that have no stop times (cut off by a time window)."""
+    """Remove from the feed the trips without stop times (e.g. the ones left out by a time window)."""
     feed = dict(feed)
     trips = feed["trips"]
     feed["trips"] = trips.loc[trips["trip_id"].isin(feed["stop_times"]["trip_id"])]

@@ -1,4 +1,4 @@
-"""Multiplex network centrality and resilience metrics."""
+"""Centrality and resilience measures for multiplex networks."""
 
 from __future__ import annotations
 
@@ -26,12 +26,13 @@ def multiplex_to_graph(
     directed: bool | None = None,
     oneway: str = "oneway",
 ) -> nx.Graph:
-    """Build a simple NetworkX graph from multiplex node/edge GeoDataFrames.
+    """Create a NetworkX graph from the node and edge GeoDataFrames of a multiplex network.
 
-    With ``directed=None`` the graph is directed when some edges are one-way (``oneway``
-    true, as the rides of :func:`build_multiplex`): those run from ``u`` to ``v`` only, the
-    others both ways. Parallel edges are collapsed, keeping the one with the lowest
-    ``weight`` and its attributes. Edges without a valid ``weight`` are left out.
+    When ``directed=None``, the graph is directed if some of the edges are one-way, that is, if
+    their ``oneway`` value is true (e.g. the rides of :func:`build_multiplex`). In this case,
+    these edges only run from ``u`` to ``v``, while the others run in both directions. Among
+    parallel edges, only the one with the lowest ``weight`` is kept, with its attributes. The
+    edges without a valid ``weight`` are left out.
     """
     if node_id not in nodes_gdf.columns:
         raise KeyError(f"{node_id!r} not found in nodes_gdf")
@@ -113,7 +114,7 @@ def _igraph_centrality(
     closeness: bool,
     sampled: list | None,
 ) -> dict[str, dict]:
-    """Betweenness and closeness with igraph, scaled as NetworkX scales them."""
+    """Compute betweenness and closeness with igraph, rescaled as in NetworkX."""
     import igraph as ig
 
     nodes = list(graph.nodes)
@@ -173,7 +174,7 @@ def _igraph_centrality(
 
 
 def _reaching_counts(graph: nx.DiGraph, nodes: list) -> np.ndarray:
-    """For each node, how many nodes can reach it (itself included)."""
+    """Count, for each node, how many nodes can reach it (including itself)."""
     condensed = nx.condensation(graph)
     sizes = {c: len(members) for c, members in condensed.nodes(data="members")}
     counts = {c: sizes[c] + sum(sizes[a] for a in nx.ancestors(condensed, c)) for c in condensed}
@@ -193,21 +194,25 @@ def multiplex_centrality(
     random_state: int = 42,
     backend: str = "auto",
 ) -> gpd.GeoDataFrame:
-    """Attach multiplex centrality metrics to nodes.
+    """Compute the centrality of the nodes of a multiplex network.
 
-    The returned GeoDataFrame includes degree, degree centrality and, by default, weighted
-    betweenness and closeness. For large networks, set ``approximate_k`` to approximate
-    betweenness on a sample of nodes.
+    The function returns a copy of the nodes with degree, degree centrality and, by default,
+    weighted betweenness and closeness. For large networks, use ``approximate_k`` to estimate
+    betweenness from a sample of nodes.
 
-    ``backend`` computes betweenness and closeness with ``"igraph"`` (``pip install
-    gtfs-access[igraph]``), much faster on large networks, or ``"networkx"``; ``"auto"`` uses
-    igraph when it is installed. Both give the same values, the same sample included, as
-    long as every edge costs more than zero: with zero-cost edges, neither counts the
+    ``backend`` indicates the library used for computing betweenness and closeness:
+
+    - ``"igraph"`` (``pip install gtfs-access[igraph]``), much faster on large networks;
+    - ``"networkx"``;
+    - ``"auto"``, which uses igraph when it is installed.
+
+    The two libraries return the same values, also when betweenness is estimated from a sample,
+    as long as the cost of every edge is higher than zero. Otherwise, neither of them counts the
     shortest paths exactly.
 
-    A multiplex with one-way rides gives a directed graph (see :func:`multiplex_to_graph`):
-    betweenness then counts the paths in their direction, and closeness, as in NetworkX,
-    measures the times *to* each node.
+    When the multiplex network includes one-way rides, the graph is directed (see
+    :func:`multiplex_to_graph`). In this case, betweenness considers the direction of the paths
+    and closeness is based on the travel times *to* each node, as in NetworkX.
     """
     backend = _resolve_backend(backend)
     graph = multiplex_to_graph(nodes_gdf, edges_gdf, node_id=node_id, weight=weight)
@@ -249,7 +254,7 @@ def centrality_summary_by_layer(
     layer_column: str = "layer",
     metric_columns: Sequence[str] | None = None,
 ) -> pd.DataFrame:
-    """Summarise node centrality metrics by multiplex layer."""
+    """Summarise the centrality measures of the nodes for each layer of the multiplex network."""
     if layer_column not in centrality_nodes_gdf.columns:
         raise KeyError(f"{layer_column!r} not found in centrality_nodes_gdf")
     if metric_columns is None:
@@ -281,7 +286,10 @@ def _sample_node_ids(nodes: Sequence, sample_size: int | None, random_state: int
 
 
 def _sampled_path_costs(graph: nx.Graph, sampled: list, *, weight: str) -> np.ndarray:
-    """Shortest-path costs between the sampled nodes (each ordered pair once), with SciPy."""
+    """Compute the shortest-path costs between the sampled nodes, with SciPy.
+
+    Each ordered pair is considered once.
+    """
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import dijkstra
 
@@ -307,10 +315,10 @@ def connectivity_summary(
     random_state: int = 42,
     sample_from: Iterable | None = None,
 ) -> dict[str, float]:
-    """Return compact connectivity and weighted reachability diagnostics.
+    """Measure the connectivity of a network and the cost of its shortest paths.
 
-    The shortest-path costs are measured between ``sample_size`` nodes drawn from
-    ``sample_from`` (all nodes if ``None``), each ordered pair once.
+    The costs are computed between ``sample_size`` nodes, extracted from ``sample_from`` (all the
+    nodes if ``None``). Each ordered pair is considered once.
     """
     n_nodes = graph.number_of_nodes()
     n_edges = graph.number_of_edges()
@@ -363,12 +371,13 @@ def resilience_by_edge_group(
     ignore_groups: Iterable | None = None,
     sample_layer: str | None = "ped",
 ) -> pd.DataFrame:
-    """Measure network sensitivity to removing each edge group.
+    """Measure how the network changes when each group of edges is removed.
 
-    Typical groupings are ``layer`` for mode/layer resilience or ``route_id`` for route-level
-    vulnerability. The output compares each removal scenario with the full-network baseline.
-    Path costs are measured between nodes of ``sample_layer`` (the walking network by
-    default: places, not stops); ``None`` samples every node.
+    The edges can be grouped, for example, by ``layer``, to analyse the resilience to the removal
+    of a mode, or by ``route_id``, to analyse the vulnerability to the removal of a route. Each
+    scenario is compared with the full network. The path costs are computed between the nodes of
+    ``sample_layer``. By default, this is the walking network, so that the nodes represent places
+    rather than stops. When ``None``, all the nodes are considered.
     """
     if group_column not in edges_gdf.columns:
         raise KeyError(f"{group_column!r} not found in edges_gdf")
@@ -444,7 +453,10 @@ def mode_resilience(
     ignore_layers: Iterable | None = ("ped", "inter_layer"),
     sample_layer: str | None = "ped",
 ) -> pd.DataFrame:
-    """Convenience wrapper for layer/mode removal resilience (see :func:`resilience_by_edge_group`)."""
+    """Measure how the network changes when each mode is removed.
+
+    See :func:`resilience_by_edge_group` for details.
+    """
     return resilience_by_edge_group(
         nodes_gdf,
         edges_gdf,

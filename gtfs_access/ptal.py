@@ -1,21 +1,25 @@
-"""Public Transport Accessibility Level (PTAL), as Transport for London computes it.
+"""Public Transport Accessibility Level (PTAL), as computed by Transport for London.
 
 The method follows *Assessing transport connectivity in London* (TfL, 2015), table 2.1:
 
-1. walk time from each point to the service access points (stops) within the maximum walk
-   distance of each mode, along the street network at 4.8 km/h: 640 m (8 minutes) to buses
-   and trams, 960 m (12 minutes) to rail and Underground services;
-2. for each route, only one stop counts: in the route's most frequent direction (among the
-   directions with a stop within reach), the nearest stop of that direction;
-3. scheduled waiting time ``SWT = 0.5 * 60 / frequency`` (services per hour in the weekday
-   morning peak, 08:15-09:15); average waiting time ``AWT = SWT + K``, with a reliability
-   factor ``K`` of 2 minutes for buses and 0.75 for rail, Underground and tram;
-4. total access time ``TAT = walk time + AWT`` and equivalent doorstep frequency
-   ``EDF = 0.5 * 60 / TAT``;
-5. the access index of a mode is its largest EDF plus half the sum of the others; the Access
-   Index of the point is the sum over modes, and its PTAL is the band of table 2.2.
+1. The walk time is computed from each point to the service access points (stops) within the
+   maximum walk distance of each mode, along the street network, at 4.8 km/h. The maximum
+   distance is 640 m (8 minutes) for buses and trams, and 960 m (12 minutes) for rail and
+   Underground services.
+2. For each route, only one stop is considered. This is the nearest stop in the most frequent
+   direction of the route, among the directions with a stop within reach.
+3. The scheduled waiting time is ``SWT = 0.5 * 60 / frequency``, where the frequency is the
+   number of services per hour in the weekday morning peak (08:15-09:15). The average waiting
+   time is ``AWT = SWT + K``, where ``K`` is a reliability factor of 2 minutes for buses and 0.75
+   for rail, Underground and tram.
+4. The total access time is ``TAT = walk time + AWT``, and the equivalent doorstep frequency is
+   ``EDF = 0.5 * 60 / TAT``.
+5. The access index of a mode is its largest EDF plus half the sum of the others. The Access
+   Index of the point is the sum over the modes, and its PTAL is the corresponding band in table
+   2.2.
 
-Every parameter can be changed through :class:`PTALParams`, e.g. for other cities.
+All the parameters can be modified through :class:`PTALParams`, for example to study other
+cities.
 """
 
 from __future__ import annotations
@@ -60,20 +64,22 @@ def _frozen(mapping: Mapping) -> MappingProxyType:
 
 @dataclass(frozen=True)
 class PTALParams:
-    """Parameters of the PTAL calculation; the defaults are TfL's.
+    """Parameters for computing PTAL. The default values are the ones used by TfL.
 
     Attributes
     ----------
     walking_speed:
-        Metres per hour (TfL: 4.8 km/h).
+        The walking speed, in metres per hour (TfL: 4.8 km/h).
     max_walk:
-        Maximum walk distance (metres) to a stop, per mode. Modes not listed are ignored.
+        The maximum walk distance to a stop, in metres, for each mode. The modes that are not
+        listed are ignored.
     reliability:
-        Reliability factor ``K`` (minutes) added to the scheduled waiting time, per mode.
+        The reliability factor ``K``, in minutes, added to the scheduled waiting time of each
+        mode.
     modes:
-        PTAL mode of each basic GTFS route type (extended types are mapped to basic ones).
-        TfL counts the Docklands Light Railway with the Underground (``metro``); route types
-        not listed (ferries, cable cars) are left out, as in TfL's PTAL.
+        The PTAL mode of each basic GTFS route type (the extended types are converted to the
+        basic ones). As in TfL's PTAL, the Docklands Light Railway is considered as Underground
+        (``metro``), and the route types that are not listed (ferries, cable cars) are left out.
     """
 
     walking_speed: float = 4800.0
@@ -101,12 +107,12 @@ class PTALParams:
             object.__setattr__(self, name, _frozen(getattr(self, name)))
 
     def walk_minutes(self, distance):
-        """Walk time (minutes) of a distance (metres)."""
+        """Convert a distance, in metres, to the corresponding walk time, in minutes."""
         return distance * 60.0 / self.walking_speed
 
 
 def ptal_band(access_index):
-    """PTAL band ("0", "1a", ..., "6b") of an access index, or of a Series of them."""
+    """Return the PTAL band ("0", "1a", ..., "6b") of an access index, or of a Series of them."""
     bounds = [-np.inf] + [upper for upper, _ in PTAL_BANDS]
     labels = [label for _, label in PTAL_BANDS]
     if np.isscalar(access_index):
@@ -158,47 +164,50 @@ def compute_ptal(
     node_id: str = "nodeID",
     snap: str = "street",
 ) -> gpd.GeoDataFrame:
-    """Access index and PTAL of each point (or grid cell), total and by mode.
+    """Compute the access index and the PTAL of each point (or grid cell), in total and by mode.
 
     Parameters
     ----------
     nodes_gdf, edges_gdf:
-        The walking network, in a projected CRS in metres. Edges need ``u``/``v`` (else they
-        are matched to the nearest nodes); their length is the geometry's.
+        The walking network, in a projected CRS, in metres. When the edges do not have
+        ``u``/``v``, they are matched to the nearest nodes. Their length is obtained from the
+        geometry.
     points_gdf:
-        Where to compute PTAL: points, or polygons (e.g. :func:`create_square_grid` cells),
-        taken at their centroid.
+        The locations for which PTAL is computed. They can be points or polygons, such as the
+        cells of :func:`create_square_grid`; in the latter case, their centroids are used.
     stops_gdf:
-        Stops by route as returned by :func:`load_feeds`: ``stop_id``, ``route_id``,
-        ``route_type``, ``freq`` (services per hour, e.g. with ``time_window=PTAL_AM_PEAK``)
-        and, if known, ``direction_id``.
+        The stops by route, as returned by :func:`load_feeds`, with ``stop_id``, ``route_id``,
+        ``route_type``, ``freq`` (services per hour, e.g. with ``time_window=PTAL_AM_PEAK``) and,
+        when available, ``direction_id``.
     params:
-        :class:`PTALParams`; TfL's by default.
+        The parameters, as :class:`PTALParams`. By default, the ones used by TfL.
     exclude_route_types, exclude_routes:
-        Route types or route IDs left out of the calculation.
+        The route types or the IDs of the routes that should not be considered.
     diagnostics:
-        Add, per mode, the routes counted (``n_routes_<mode>``) and the walk time to the
-        nearest of their stops (``walk_<mode>``, minutes).
+        When ``True``, the function also returns, for each mode, the number of routes considered
+        (``n_routes_<mode>``) and the walk time to the nearest of their stops, in minutes
+        (``walk_<mode>``).
     snap:
-        How points and stops join the network: ``"street"`` (the nearest street, walked to
-        and then along to either end, as :func:`travel_time_matrix`; not on the network's
-        islands) or ``"node"`` (the nearest node, reached in a straight line, as before
-        0.7). Over London, against TfL's 2015 grid, ``"street"`` agrees
-        better: a correlation of 0.89 rather than 0.88, the same band at 56% of the points
-        rather than 54%.
+        It indicates how points and stops are connected to the network. With ``"street"``, they
+        are placed on the nearest street, and the walk includes the way to the street and along
+        it, to either end, as in :func:`travel_time_matrix`. The small disconnected parts of the
+        network are not considered. With ``"node"``, they are connected to the nearest node in a
+        straight line, as in the versions before 0.7. In London, ``"street"`` is closer to TfL's
+        2015 grid: the correlation is 0.89 rather than 0.88, and the band is the same at 56% of
+        the points rather than 54%.
 
     Returns
     -------
     geopandas.GeoDataFrame
-        A copy of ``points_gdf`` with ``ai`` (access index), ``ptal`` (band), ``ai_<mode>``
-        for every mode of ``params``, ``share_<mode>`` (of the Access Index) and ``dominant_mode``.
+        A copy of ``points_gdf`` with ``ai`` (access index), ``ptal`` (band), ``ai_<mode>`` for
+        each mode in ``params``, ``share_<mode>`` (its share of the Access Index) and
+        ``dominant_mode``.
 
-    Notes
-    -----
-    The walk is along the network, from the street nearest to the point to the street
-    nearest to the stop, plus the straight-line distances to those streets. TfL also groups stops very
-    close to each other into one access point and counts rail services only if they call at
-    two London stations at least; neither is done here.
+    Notes ----- The walk distance is computed along the network, from the street nearest to the
+    point to the street nearest to the stop, and includes the straight-line distances to those
+    streets. The function differs from TfL's approach in two aspects. First, TfL groups the stops
+    that are very close to each other into one access point. Second, TfL only considers the rail
+    services that call at two or more stations in London.
     """
     params = params or PTALParams()
     if nodes_gdf.crs is None or not nodes_gdf.crs.is_projected:

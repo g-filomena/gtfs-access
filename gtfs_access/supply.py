@@ -1,12 +1,14 @@
 """Public transport supply as a route-stop graph, for one service date and time window.
 
-The supply is represented with route-stop nodes: one node per (route, direction, stop), linked
-by directed ride edges weighted by the median in-vehicle time between consecutive stops. Each
-route-stop carries its headway in the window, so that boarding can be costed as an expected
-wait (e.g. half the headway); because every route has its own nodes, transfers are costed too.
+The supply is represented through route-stop nodes, that is, one node for each combination of
+route, direction and stop. The nodes are connected by directed ride edges, whose weight is the
+median in-vehicle time between consecutive stops. Each route-stop has its own headway in the
+window. Therefore, the cost of boarding can be computed as an expected waiting time (e.g. half
+the headway). Since each route has its own nodes, transfers have a cost too.
 
-This representation is what frequency-based routing (and accessibility models built on it)
-needs; it is lighter than a full timetable graph and stable across departure times.
+This representation is suitable for frequency-based routing, and for the accessibility models
+that rely on it. It is lighter than a complete timetable graph and does not depend on the
+departure time.
 """
 
 from __future__ import annotations
@@ -45,16 +47,17 @@ class TransitSupply:
     Attributes
     ----------
     stops:
-        Physical stops served in the window: ``stop_id``, ``stop_name``, ``mode`` (the highest
-        ranked mode serving the stop), ``dep_per_hour``, ``geometry``.
+        The physical stops that are served in the window, with ``stop_id``, ``stop_name``,
+        ``mode`` (the highest-ranked mode that serves the stop), ``dep_per_hour`` and
+        ``geometry``.
     route_stops:
-        One row per route-stop node: ``rs`` (node id), ``route_id``, ``direction_id``,
-        ``stop_id``, ``mode``, ``departures`` (rides leaving the stop in the window) and
-        ``headway`` (minutes), at the stop's point. A stop where rides only arrive, as a
-        terminus, has 0 departures and no headway.
+        One row per route-stop node, with ``rs`` (the id of the node), ``route_id``,
+        ``direction_id``, ``stop_id``, ``mode``, ``departures`` (the rides that leave the stop in
+        the window), ``headway`` (minutes) and the point of the stop. The stops where rides only
+        arrive, such as a terminus, have 0 departures and no headway.
     rides:
-        Directed ride edges ``from_rs``, ``to_rs``, ``time`` (minutes, median over trips), as
-        straight lines between the two stops.
+        The directed ride edges, with ``from_rs``, ``to_rs`` and ``time`` (minutes, median over
+        the trips), as straight lines between the two stops.
     """
 
     stops: gpd.GeoDataFrame
@@ -64,7 +67,7 @@ class TransitSupply:
     window: tuple[str, str]
 
     def clip(self, area) -> TransitSupply:
-        """Keep the stops within ``area`` (a polygon in the supply CRS) and their links."""
+        """Keep the stops within ``area`` (a polygon in the CRS of the supply) and their links."""
         keep = set(self.stops.loc[self.stops.within(area), "stop_id"])
         route_stops = self.route_stops[self.route_stops["stop_id"].isin(keep)]
         nodes = set(route_stops["rs"])
@@ -88,23 +91,25 @@ def build_route_stop_graph(
     Parameters
     ----------
     feed:
-        A feed from :func:`read_feed`, or the path of a GTFS zip/folder.
+        A feed returned by :func:`read_feed`, or the path of a GTFS zip or folder.
     crs:
-        CRS of the returned stops.
+        The CRS of the stops returned.
     date:
-        Service date; by default the busiest Wednesday in the first 60 days of the feed
-        (:func:`busiest_service_date`).
+        The service date. By default, the busiest Wednesday in the first 60 days of the feed is
+        used (:func:`busiest_service_date`).
     window:
-        ``(start, end)`` GTFS times; ride segments departing within it are kept. It can
-        cross midnight (``("23:00:00", "01:00:00")``), and times past 24:00 count as the
-        same time of day.
+        The ``(start, end)`` GTFS times. Only the ride segments that depart within the window are
+        kept. The window can include midnight (``("23:00:00", "01:00:00")``), and the times past
+        24:00 are considered as the same time of day.
     mode_of:
-        Maps a ``route_type`` to a mode label (default :func:`route_type_to_mode`).
+        The function that converts a ``route_type`` to a mode (:func:`route_type_to_mode` by
+        default).
     mode_ranking:
-        Modes from most to least important; a stop served by several modes takes the first.
-        Modes not listed rank last.
+        The modes, from the most to the least important. When a stop is served by several modes,
+        the first one in this order is assigned to it. The modes that are not listed come last.
     min_ride_time:
-        Lower bound, in minutes, for ride times (timetables often give 0 between close stops).
+        The minimum ride time, in minutes. In fact, timetables often include rides of 0 minutes
+        between stops that are close to each other.
     """
     if not isinstance(feed, Mapping):
         # an hour past the window, for the arrival of the rides that leave near its end, and
@@ -237,7 +242,7 @@ def build_route_stop_graph(
 
 
 def _trips_on(feed, date, mode_of):
-    """Trips running on ``date``, with their route, mode, first departure and last arrival."""
+    """Return the trips that run on ``date``, with route, mode, first departure and last arrival."""
     feed = dict(feed)
     feed["stop_times"] = interpolate_stop_times(feed["stop_times"])
     feed = expand_frequencies(feed)
@@ -268,17 +273,18 @@ def service_profile(
     in_service: bool = False,
     mode_of: Callable[[object], str] = route_type_to_mode,
 ) -> pd.DataFrame:
-    """Trips through the day, by mode (or route), in bins of ``bin_minutes``.
+    """Count the trips during the day, by mode (or route), in intervals of ``bin_minutes``.
 
-    By default a trip counts in the bin of its first departure; with ``in_service`` it
-    counts in every bin it runs in, as the vehicles on the road. Bins run past 24:00 for
-    the trips of the evening that end after midnight.
+    By default, each trip is counted in the interval of its first departure. When
+    ``in_service=True``, it is counted in every interval in which it runs; the result represents
+    the number of vehicles in service. The intervals continue after 24:00 for the evening trips
+    that end after midnight.
 
     Returns
     -------
     pandas.DataFrame
-        One row per bin (``HH:MM``, its start), one column per value of ``by`` (``mode``,
-        ``route_id``, ``route_short_name`` or ``route_type``).
+        One row per interval (its start, as ``HH:MM``) and one column for each value of ``by``
+        (``mode``, ``route_id``, ``route_short_name`` or ``route_type``).
     """
     if not isinstance(feed, Mapping):
         feed = read_feed(feed, shapes=False)
@@ -311,13 +317,13 @@ def service_span(
     *,
     mode_of: Callable[[object], str] = route_type_to_mode,
 ) -> pd.DataFrame:
-    """First departure, last arrival and trips of each route on ``date``.
+    """Return the first departure, the last arrival and the trips of each route on ``date``.
 
     Returns
     -------
     pandas.DataFrame
-        One row per route: ``mode``, ``trips``, ``first`` and ``last`` (GTFS times) and
-        ``span`` (hours between them).
+        One row per route, with ``mode``, ``trips``, ``first`` and ``last`` (GTFS times) and
+        ``span`` (the hours between them).
     """
     if not isinstance(feed, Mapping):
         feed = read_feed(feed, shapes=False)

@@ -1,7 +1,10 @@
-"""Walking networks and boundaries from OpenStreetMap, through OSMnx (``pip install gtfs-access[osm]``).
+"""Walking networks and boundaries from OpenStreetMap, through OSMnx.
 
-OpenStreetMap data is © OpenStreetMap contributors, under the Open Database License 1.0:
-maps and results made from it must credit them (``OSM_ATTRIBUTION``).
+OSMnx is installed with ``pip install gtfs-access[osm]``.
+
+OpenStreetMap data is © OpenStreetMap contributors and is available under the Open Database
+License 1.0. The maps and the results based on it must include this attribution
+(``OSM_ATTRIBUTION``).
 """
 
 from __future__ import annotations
@@ -43,16 +46,17 @@ def _osmnx(cache_folder: str | os.PathLike | None):
 
 
 def _nothing_found(ox, error: Exception) -> bool:
-    """OSMnx found no feature in the answer (not: the server answered with no data)."""
+    """Check that OSMnx found no feature, rather than receiving an answer without data."""
     empty = getattr(getattr(ox, "_errors", None), "InsufficientResponseError", None)
     return empty is not None and isinstance(error, empty) and str(error).startswith("No matching")
 
 
 def _with_retries(ox, request, attempts: int, wait: float = 30.0):
-    """Run an Overpass request, moving to the next server and waiting longer after each failure.
+    """Run an Overpass request. After each failure, wait longer and use the next server.
 
-    An answer with no matching feature is asked once more, of the next server and at once: a
-    server that ran out of time also answers with none (and a remark in the log).
+    When the answer contains no matching feature, the request is immediately repeated once on the
+    next server. In fact, a server that runs out of time also returns no feature (with a remark
+    in the log).
     """
     attempts = max(1, int(attempts))
     empty_answers = 0
@@ -78,9 +82,10 @@ def _with_retries(ox, request, attempts: int, wait: float = 30.0):
 
 
 def osm_boundary(place: str | list[str], crs=None, *, cache_folder=None) -> gpd.GeoDataFrame:
-    """The boundary of a place from OpenStreetMap's Nominatim, e.g. ``"Milano, Italia"``.
+    """Download the boundary of a place from OpenStreetMap's Nominatim, e.g. ``"Milano, Italia"``.
 
-    With a list of places, one row each: ``union_all()`` gives the area they cover.
+    When a list of places is provided, the function returns one row for each of them. Use
+    ``union_all()`` to obtain the entire area.
     """
     ox = _osmnx(cache_folder)
     boundary = ox.geocode_to_gdf(place)
@@ -89,7 +94,7 @@ def osm_boundary(place: str | list[str], crs=None, *, cache_folder=None) -> gpd.
 
 
 def _polygon(area, buffer: float, crs) -> BaseGeometry:
-    """``area`` as one polygon in EPSG:4326, grown by ``buffer`` metres."""
+    """Return ``area`` as one polygon in EPSG:4326, extended by ``buffer`` metres."""
     if isinstance(area, str):
         area = osm_boundary(area)
     elif isinstance(area, BaseGeometry):
@@ -115,41 +120,45 @@ def walk_network(
     cache_folder: str | os.PathLike | None = None,
     attempts: int = 5,
 ) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
-    """The OpenStreetMap walking network of an area, as nodes and edges for this package.
+    """Download the walking network of an area from OpenStreetMap, as nodes and edges.
 
     Parameters
     ----------
     area
-        A place name for Nominatim (``"Milano, Italia"``), a GeoDataFrame or GeoSeries, or a
-        Shapely geometry in EPSG:4326. Leave it out to use ``point`` and ``dist``.
+        The name of a place for Nominatim (``"Milano, Italia"``), a GeoDataFrame or GeoSeries, or
+        a Shapely geometry in EPSG:4326. It is not needed when ``point`` and ``dist`` are
+        provided.
     crs
-        Projected CRS of the result; by default the local UTM zone.
+        The projected CRS of the result. By default, the local UTM zone is used.
     point, dist
-        Latitude and longitude of a centre, and the distance in metres around it.
+        The latitude and longitude of a centre, and the distance around it, in metres.
     buffer
-        Metres added around ``area``, so that streets just outside it count.
+        The metres added around ``area``, to include the streets that are just outside it.
     network_type
-        OSMnx network type: ``"walk"`` by default.
+        The network type of OSMnx (``"walk"`` by default).
     retain_all
-        Keep every part of the network, not only the largest connected one. A city split by
-        water can have parts that walking does not join (the Wirral and Liverpool, across
-        the Mersey), and their residents still reach their own stops.
+        When ``True``, all the parts of the network are kept, rather than the largest connected
+        one only. This is useful when a city is divided by water and its parts are not connected
+        on foot (e.g. the Wirral and Liverpool, across the Mersey). In fact, their residents can
+        still reach their own stops.
     cache
-        A GeoPackage: read the network from it if it exists, otherwise write it there.
+        A GeoPackage. If it exists, the network is read from it; otherwise, the network is saved
+        there.
     cache_folder
-        Where OSMnx keeps its HTTP cache; by default ``osm_cache`` in ``data_dir()``.
+        The folder in which OSMnx saves its HTTP cache. By default, ``osm_cache`` in
+        ``data_dir()``.
     attempts
-        Tries before giving up when the Overpass servers are busy, with a longer wait each
-        time and the next server in ``OVERPASS_URLS``.
+        The number of attempts when the Overpass servers are busy. After each of them, the
+        function waits longer and uses the next server in ``OVERPASS_URLS``.
 
     Returns
     -------
     nodes, edges
-        Undirected network: nodes with ``nodeID``; edges with ``u``, ``v``, ``key``,
-        ``length`` (metres), ``highway``, ``name`` and ``wheelchair`` (where tagged; see
-        :func:`step_free`). Both carry the OpenStreetMap attribution in
-        ``.attrs["attribution"]``. Where OSMnx merges ways with different tags into one
-        edge, their values are joined by ``;``.
+        The undirected network. The nodes have ``nodeID``; the edges have ``u``, ``v``, ``key``,
+        ``length`` (metres), ``highway``, ``name`` and ``wheelchair`` (when tagged; see
+        :func:`step_free`). When OSMnx merges ways with different tags into one edge, their
+        values are joined by ``;``. The attribution of OpenStreetMap is stored in
+        ``.attrs["attribution"]`` of both.
     """
     if cache is not None and Path(cache).exists():
         nodes = gpd.read_file(cache, layer="nodes")
@@ -196,7 +205,7 @@ def walk_network(
 
 
 def _flatten(value):
-    """OSMnx keeps a list where simplified edges merge ways with different tags."""
+    """Join the lists that OSMnx creates when the merged edges have different tags."""
     if isinstance(value, list):
         return ";".join(str(v) for v in value)
     return None if pd.isna(value) else str(value)
@@ -224,10 +233,10 @@ def osm_stations(
     cache_folder: str | os.PathLike | None = None,
     attempts: int = 5,
 ) -> gpd.GeoDataFrame:
-    """Railway stations and halts (``railway=station|halt``) of an area, as points.
+    """Download the railway stations and halts (``railway=station|halt``) of an area, as points.
 
-    ``area``, ``buffer``, ``cache`` and ``attempts`` work as in ``walk_network``. The result
-    keeps the tags that tell the services apart: ``train``, ``subway``, ``light_rail``,
+    See ``walk_network`` for ``area``, ``buffer``, ``cache`` and ``attempts``. The result
+    includes the tags that describe the services: ``train``, ``subway``, ``light_rail``,
     ``tram``, ``network``, ``operator`` and ``ref:crs``.
     """
     if cache is not None and Path(cache).exists():
@@ -270,12 +279,12 @@ def osm_features(
     cache_folder: str | os.PathLike | None = None,
     attempts: int = 5,
 ) -> gpd.GeoDataFrame:
-    """Features of OpenStreetMap as points: destinations for accessibility measures.
+    """Download features from OpenStreetMap as points, e.g. schools, hospitals or shops.
 
-    ``tags`` select them as in OSMnx, e.g. ``{"amenity": ["school", "hospital"]}`` or
-    ``{"shop": True}``. Buildings and areas become a point inside them. The result keeps
-    the columns of ``tags`` and ``keep``. ``area``, ``buffer``, ``cache`` and
-    ``attempts`` work as in ``walk_network``. When nothing matches, the result is empty.
+    ``tags`` indicates the features to select, as in OSMnx, for example ``{"amenity": ["school",
+    "hospital"]}`` or ``{"shop": True}``. Buildings and areas are converted into a point inside
+    them. The result includes the columns of ``tags`` and ``keep``. When no feature matches the
+    tags, it is empty. See ``walk_network`` for ``area``, ``buffer``, ``cache`` and ``attempts``.
     """
     if cache is not None and Path(cache).exists():
         features = gpd.read_file(cache)

@@ -1,14 +1,17 @@
-"""National Rail timetables, in the Common Interface File (CIF) format, to GTFS.
+"""Conversion of National Rail timetables, in the Common Interface File (CIF) format, to GTFS.
 
-The National Rail timetable comes from the National Rail Data Portal or Network Rail as a zip
-with the full CIF extract (``.MCA``). It covers every passenger train in Great Britain:
-National Rail operators, London Overground, the Elizabeth line, Merseyrail and Heathrow
-Express. ``cif_to_gtfs`` writes the trains that run on some dates as a GTFS feed, with the
-stations placed by NaPTAN (``rail_stations_from_naptan``).
+The National Rail timetable is provided by the National Rail Data Portal or by Network Rail as a
+zip file that contains the full CIF extract (``.MCA``). It includes every passenger train in
+Great Britain: National Rail operators, London Overground, the Elizabeth line, Merseyrail and
+Heathrow Express. The function ``cif_to_gtfs`` writes the trains that run on the given dates as a
+GTFS feed. The location of the stations is obtained from NaPTAN (``rail_stations_from_naptan``).
 
-Simplifications: associations (trains that divide or join) are ignored, each portion keeps
-its own schedule; ``H`` half minutes are dropped; a route is an operator's service between
-two end stations, in both directions.
+The conversion is based on the following simplifications:
+
+- Associations (trains that divide or join) are ignored, and each portion keeps its own schedule.
+- Half minutes (``H``) are dropped.
+- A route corresponds to the service of an operator between two terminal stations, in both
+  directions.
 """
 
 from __future__ import annotations
@@ -100,7 +103,7 @@ def _minutes(hhmm: str) -> int | None:
 
 
 def _time(public: str, scheduled: str) -> int | None:
-    """Public time if the timetable shows one, else the working timetable's."""
+    """Return the public time when it is available, otherwise the working time."""
     if public.strip() and public != "0000":
         return _minutes(public)
     return _minutes(scheduled)
@@ -121,7 +124,7 @@ def _cif_lines(cif: str | os.PathLike) -> Iterator[str]:
 
 
 def read_cif(cif: str | os.PathLike, dates: Iterable[dt.date], *, include_buses: bool = False):
-    """The schedules of a CIF timetable that may run on ``dates``, and the TIPLOC names."""
+    """Read the schedules of a CIF timetable that may run on ``dates``, and the TIPLOC names."""
     dates = sorted(set(dates))
     first, last = dates[0], dates[-1]
     statuses = RAIL_STATUSES | (BUS_STATUSES if include_buses else frozenset())
@@ -182,7 +185,7 @@ def read_cif(cif: str | os.PathLike, dates: Iterable[dt.date], *, include_buses:
 
 
 def _running(schedules: list[_Schedule], dates: list[dt.date]) -> dict[int, list[dt.date]]:
-    """For each schedule (by position), the dates on which it runs once STP rules apply."""
+    """Return the dates on which each schedule (by position) runs, after applying the STP rules."""
     by_uid: dict[str, list[int]] = defaultdict(list)
     for index, schedule in enumerate(schedules):
         by_uid[schedule.uid].append(index)
@@ -205,7 +208,7 @@ def _running(schedules: list[_Schedule], dates: list[dt.date]) -> dict[int, list
 
 
 def rail_stations_from_naptan(naptan: str | os.PathLike) -> pd.DataFrame:
-    """Rail stations from the NaPTAN stops CSV (``fetch("naptan")``), keyed by TIPLOC.
+    """Read the rail stations from the CSV of the NaPTAN stops (``fetch("naptan")``).
 
     Returns a DataFrame with ``tiploc``, ``stop_name``, ``stop_lat`` and ``stop_lon``.
     """
@@ -243,32 +246,33 @@ def cif_to_gtfs(
     stations: pd.DataFrame | str | os.PathLike,
     include_buses: bool = False,
 ) -> Path:
-    """Write the passenger trains of a CIF timetable that run on ``dates`` as a GTFS zip.
+    """Convert the passenger trains of a CIF timetable that run on ``dates`` into a GTFS zip file.
 
-    Experimental: tested on synthetic timetables only. The National Rail GTFS from
-    Transitland (``fetch("uk_rail")``) is the tested way to National Rail timetables; this
-    is the way without an API key.
+    This function is experimental and was only tested on synthetic timetables. When a Transitland
+    API key is available, it is preferable to use the National Rail GTFS from Transitland
+    (``fetch("uk_rail")``), which was tested.
 
     Parameters
     ----------
     cif
-        The timetable: the National Rail Data Portal or Network Rail zip, or the ``.MCA`` /
-        ``.CIF`` file in it.
+        The timetable: the zip file provided by the National Rail Data Portal or by Network Rail,
+        or the ``.MCA`` / ``.CIF`` file that it contains.
     out
-        The GTFS zip to write.
+        The GTFS zip file to write.
     dates
-        Service dates to keep: each trip runs on the dates its schedule runs on, after
-        short-term cancellations and overlays (``calendar_dates.txt``).
+        The service dates to include. Each trip is assigned to the dates on which its schedule
+        runs, after considering short-term cancellations and overlays (``calendar_dates.txt``).
     stations
-        Stations with ``tiploc``, ``stop_name``, ``stop_lat`` and ``stop_lon``, or the path
-        to the NaPTAN stops CSV. Calls at other locations are dropped.
+        The stations, with ``tiploc``, ``stop_name``, ``stop_lat`` and ``stop_lon``, or the path
+        of the CSV of the NaPTAN stops. The calls at any other location are dropped.
     include_buses
-        Keep the rail replacement and connecting buses of the timetable (route type 3).
+        When ``True``, the rail replacement buses and the connecting buses of the timetable are
+        included (route type 3).
 
     Returns
     -------
     Path
-        ``out``.
+        The path of the file (``out``).
     """
     dates = [dates] if isinstance(dates, dt.date) else sorted(set(dates))
     if not isinstance(stations, pd.DataFrame):

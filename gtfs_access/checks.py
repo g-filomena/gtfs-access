@@ -1,4 +1,4 @@
-"""A quick check of a GTFS feed, before an analysis: what is missing or will be ignored."""
+"""Check of a GTFS feed before an analysis, to identify what is missing or would be ignored."""
 
 from __future__ import annotations
 
@@ -28,18 +28,19 @@ REQUIRED_COLUMNS = {
 
 
 def validate_feed(feed: Mapping[str, pd.DataFrame] | str | Path, *, today: dt.date | None = None):
-    """Problems of a GTFS feed that change the results of this package.
+    """Identify the issues of a GTFS feed that affect the results of this package.
 
-    Not a full validator (see MobilityData's GTFS Validator for that): it lists what
-    the analyses here would miss, drop or get wrong. ``feed`` is a path, or a feed from
-    :func:`read_feed` (read whole, without a time window, for the counts to be complete).
+    The function lists the data that would be ignored, dropped or misinterpreted in the analysis.
+    It is not a complete validator; for that purpose, see MobilityData's GTFS Validator. ``feed``
+    can be either a path or a feed returned by :func:`read_feed`. In the latter case, the feed
+    should be read without a time window, otherwise the counts are not complete.
 
     Returns
     -------
     pandas.DataFrame
-        One row per problem found: ``severity`` (``error``: data left out or wrong;
-        ``warning``: worth a look; ``info``), ``table``, ``issue`` and ``count``. Empty
-        for a clean feed.
+        One row per issue, with the columns ``severity``, ``table``, ``issue`` and ``count``. The
+        severity can be ``error`` (some data are left out or wrong), ``warning`` (the data should
+        be checked) or ``info``. The DataFrame is empty when no issue is found.
     """
     if not isinstance(feed, Mapping):
         # the tables as published: read_feed would fill blank times and expand frequencies

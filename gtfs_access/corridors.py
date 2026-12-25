@@ -1,8 +1,8 @@
-"""Public transport service along street segments, and origin-destination desire lines.
+"""Public transport frequency along street segments, and origin-destination desire lines.
 
-Generalised from the Cyprus public transport study (MIC): route frequencies are transferred onto
-a street network, so that corridors can be mapped and compared, and OD demand between stops is
-drawn as straight desire lines.
+These functions generalise the methods developed for the Cyprus public transport study (MIC). The
+frequency of the routes is transferred to a street network, so that corridors can be mapped and
+compared. The OD demand between stops is represented through straight desire lines.
 """
 
 from __future__ import annotations
@@ -29,12 +29,14 @@ def _perpendicular_at_midpoint(line, half_length: float):
 
 
 def segment_transects(edges_gdf: gpd.GeoDataFrame, half_length: float) -> gpd.GeoSeries:
-    """Short lines perpendicular to each segment at its midpoint, ``half_length`` per side.
+    """Create a short line perpendicular to each segment, at its midpoint.
 
-    Intersecting routes with a transect, instead of with the whole segment, counts only the
-    routes that run *along* the segment, not those that merely touch its end nodes or cross it
-    at a junction. ``half_length`` should cover the offset between the route geometries and the
-    street centreline (e.g. 20-40 m when routes are drawn from stop coordinates).
+    Each transect extends ``half_length`` on both sides of the segment. When the routes are
+    intersected with the transect, rather than with the entire segment, only the routes that run
+    *along* the segment are counted. The ones that touch its end nodes or cross it at a junction
+    are not. ``half_length`` should be large enough to include the distance between the geometry
+    of the routes and the centre line of the street (e.g. 20-40 m when the routes are drawn from
+    the coordinates of the stops).
     """
     return edges_gdf.geometry.map(lambda line: _perpendicular_at_midpoint(line, half_length))
 
@@ -50,36 +52,42 @@ def route_frequency_on(
     transect: float | None = None,
     buffer: float = 0.0,
 ) -> pd.DataFrame:
-    """Public transport frequency on each target geometry (street segments, stops, areas).
+    """Compute the public transport frequency on each target (street segments, stops, areas).
 
-    A route counts for a target when its geometry intersects the target. Frequencies are
-    summed over the route variants of each line (e.g. the shape variants in the output of
-    :func:`load_feeds`); with ``direction_column`` they are summed per direction and then
-    averaged over the directions of the line, i.e. the result is the frequency *per direction*
-    of the corridor. Lines are then summed.
+    A route is assigned to a target when their geometries intersect. The frequency is computed as
+    follows:
+
+    1. The frequencies of the variants of each line are summed (e.g. the shape variants returned
+       by :func:`load_feeds`).
+    2. When ``direction_column`` is provided, the sum is computed for each direction, and then
+       averaged across the directions of the line. In this case, the result is the frequency *per
+       direction* of the corridor.
+    3. The values of the lines are summed.
 
     Parameters
     ----------
     targets:
-        Geometries to compute the frequency on, in the same CRS as ``routes_gdf``.
+        The geometries for which the frequency is computed, in the same CRS as ``routes_gdf``.
     routes_gdf:
-        One row per route (variant), with a frequency column.
+        The routes, one row per route (or variant), with a frequency column.
     freq_column, line_column, direction_column:
-        Columns of ``routes_gdf``: frequency, line identifier, optional direction.
+        The columns of ``routes_gdf`` that contain the frequency, the identifier of the line and,
+        optionally, the direction.
     group_column:
-        Optional column of ``routes_gdf`` (e.g. ``route_type``, an agency, a service class):
-        one output column per value, plus the total.
+        An optional column of ``routes_gdf`` (e.g. ``route_type``, the agency, a service class).
+        When provided, one column per value is returned, in addition to the total.
     transect:
-        If given, targets are lines replaced by their midpoint transect of this half-length
-        (see :func:`segment_transects`).
+        When provided, the targets are lines, and each of them is replaced by its transect with
+        this half length (see :func:`segment_transects`).
     buffer:
-        Buffer applied to the targets before intersecting (e.g. around stop points).
+        The buffer applied to the targets before the intersection (e.g. around the stops).
 
     Returns
     -------
     pandas.DataFrame
-        Indexed like ``targets``: ``freq`` (all routes) and, with ``group_column``, one
-        ``freq_<value>`` column per group. Targets with no route have 0.
+        The frequencies, with the index of ``targets``: ``freq`` (all the routes) and, when
+        ``group_column`` is provided, one column ``freq_<value>`` for each group. The value is 0
+        for the targets without routes.
     """
     missing = {freq_column, line_column} - set(routes_gdf.columns)
     if direction_column:
@@ -132,20 +140,23 @@ def desire_lines(
     aggfunc: str = "sum",
     directed: bool = True,
 ) -> gpd.GeoDataFrame:
-    """Straight lines between OD stop pairs, carrying the aggregated demand.
+    """Create straight lines between pairs of OD stops, with the aggregated demand.
+
+    The pairs whose stops are missing from ``stops_gdf``, and the ones with the same origin and
+    destination, are dropped.
 
     Parameters
     ----------
     od:
-        One row per observation (e.g. passengers by day) with origin, destination and value.
+        The demand, one row per observation (e.g. passengers by day), with origin, destination
+        and value.
     stops_gdf:
-        Stops with ``stop_id`` and point geometry.
+        The stops, with ``stop_id`` and a point geometry.
     aggfunc:
-        How observations of the same pair are combined (``"sum"``, ``"mean"``, ...).
+        It indicates how the observations of the same pair are combined (``"sum"``, ``"mean"``,
+        ...).
     directed:
-        If ``False``, A->B and B->A are merged into one line.
-
-    Pairs whose stops are missing from ``stops_gdf`` and intra-stop pairs are dropped.
+        When ``False``, A->B and B->A are merged into one line.
     """
     od = od[[origin, destination, value]].copy()
     od = od.loc[od[origin] != od[destination]]

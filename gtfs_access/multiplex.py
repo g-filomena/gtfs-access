@@ -1,4 +1,4 @@
-"""Multiplex public-transport + pedestrian network construction."""
+"""Construction of multiplex networks, which combine public transport and the walking network."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ def _add_3d_geometry(
 
 
 def _route_layer(segments: gpd.GeoDataFrame) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
-    """Nodes (the stops of each route, apart from other routes') and edges of a layer."""
+    """Create the nodes and the edges of a layer. The stops of each route are separate nodes."""
     ends = pd.concat(
         [
             pd.DataFrame(
@@ -153,10 +153,11 @@ def _inter_layer_links(
     walking_speed: float,
     max_link_distance: float | None,
 ) -> gpd.GeoDataFrame:
-    """Link each node of a transport layer to the nearest pedestrian node within ``max_link_distance``.
+    """Link each node of a transport layer to the nearest walking node within ``max_link_distance``.
 
-    Distances are planar (the layers' z is ignored). Nodes with no pedestrian node within the
-    threshold stay unlinked: they cannot be reached on foot, and are reported with a warning.
+    The distances are planar, i.e. the elevation of the layers is not considered. The nodes that
+    have no walking node within this distance are not linked. Since they cannot be reached on
+    foot, a warning is raised.
     """
     columns = ["u", "v", "geometry", "length", "time", "layer", "target_layer", "freq", "oneway"]
     if layer_nodes.empty or ped_nodes.empty:
@@ -210,15 +211,17 @@ def _inter_layer_links(
 
 
 def add_waiting_times(multiplex_nodes, multiplex_edges):
-    """Add the expected wait (``waitTime``) and the time with it (``time_wt``) to the edges.
+    """Add the expected waiting time (``waitTime``) and the total time (``time_wt``) to the edges.
 
-    The expected wait at a stop is half the headway of its route, ``0.5 * 60 / freq``
-    minutes, with ``freq`` in services per hour as in :func:`load_feeds`. The links between
-    a stop and the walking network run both ways, so each carries half of it: a ride, from
-    boarding to alighting, adds one wait, and so does each change of route.
+    The expected waiting time at a stop is half the headway of its route: ``0.5 * 60 / freq``
+    minutes, where ``freq`` is the number of services per hour, as in :func:`load_feeds`. The
+    links between a stop and the walking network can be used in both directions; therefore, half
+    of the waiting time is assigned to each of them. In this way, each ride, from boarding to
+    alighting, includes one waiting time, and so does each change of route.
 
-    Ride segments without a ``time`` (routes with no duration) take the median speed of
-    their layer; with none in the layer, they are left out of the shortest paths (NaN).
+    The ride segments without a ``time`` (i.e. the routes without duration) are assigned the
+    median speed of their layer. When no segment in the layer has a time, they are left out of
+    the shortest paths (NaN).
     """
     edges = multiplex_edges.copy()
     length = edges["length"] if "length" in edges else edges.geometry.length
@@ -263,32 +266,46 @@ def build_multiplex(
     max_link_distance: float | None = 50.0,
     stops_gdf: gpd.GeoDataFrame | None = None,
 ) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
-    """Build a multiplex network: the walking network (layer 0) and one layer per GTFS mode.
+    """Build a multiplex network: the walking network (layer 0) and one layer for each GTFS mode.
 
-    ``routes_gdf`` and ``stops_gdf`` are the routes and stops of :func:`load_feeds`. Routes
-    are split at their stops (see :func:`split_routes_at_stops`); without ``stops_gdf``, at
-    the vertices of their lines, which are the stops only for routes drawn from stop to stop
-    (``use_shapes=False``). Each route has its own stop nodes, so changing route means
-    walking to the stop and waiting again. Rides run one way, from a stop to the next
-    (``oneway`` is true): a route is taken in its own direction only. Walking edges and the
-    links between stops and streets run both ways.
+    The function performs the following steps:
 
-    ``walking_speed`` is in metres per hour: 4.8 km/h by default, as in PTAL.
+    1. The routes are split at their stops (see :func:`split_routes_at_stops`). When
+       ``stops_gdf`` is not provided, they are split at the vertices of their lines. These only
+       correspond to the stops when the routes are drawn from stop to stop
+       (``use_shapes=False``).
+    2. Each route is assigned its own stop nodes. As a consequence, changing route requires
+       walking to the stop and waiting again.
+    3. Each stop is linked to the nearest walking node.
 
-    Layer ``i`` lies at ``z_values[i]`` (``0, 1, 2, ...`` by default) and is called
-    ``layer_labels[i]`` (the walking layer ``"ped"``, the others by mode). The CRS must be
-    projected, in metres.
+    The rides are one-way, from one stop to the next (``oneway`` is true), so that a route can
+    only be taken in its own direction. The walking edges and the links between stops and streets
+    can be used in both directions.
 
-    Each stop is linked to the nearest pedestrian node within ``max_link_distance`` (metres,
-    planar); stops farther than that stay unlinked, with a warning. ``None`` links every stop,
-    however far. The link length is that distance plus the layer's transfer distance.
+    Parameters
+    ----------
+    nodes_gdf, edges_gdf:
+        The walking network, in a projected CRS, in metres.
+    routes_gdf, stops_gdf:
+        The routes and the stops returned by :func:`load_feeds`.
+    walking_speed:
+        The walking speed, in metres per hour (4.8 km/h by default, as in PTAL).
+    z_values, layer_labels:
+        The elevation of each layer (``0, 1, 2, ...`` by default) and its name (by default,
+        ``"ped"`` for the walking layer, and the mode for the others).
+    max_link_distance:
+        The maximum distance, in metres, between a stop and the nearest walking node. The stops
+        that are farther away are not linked, and a warning is raised. When ``None``, every stop
+        is linked, regardless of the distance. The length of the link is this distance plus the
+        transfer distance of the layer.
 
     Returns
     -------
     nodes, edges:
-        Multiplex nodes with ``m_nodeID`` and ``layer``; edges with ``u``, ``v``,
-        ``layer``, ``length``, ``time`` (minutes walking or riding), ``waitTime`` and
-        ``time_wt`` (``time`` plus the expected waits; see :func:`add_waiting_times`).
+        The nodes of the multiplex network, with ``m_nodeID`` and ``layer``, and its edges, with
+        ``u``, ``v``, ``layer``, ``length``, ``time`` (walking or riding time, in minutes),
+        ``waitTime`` and ``time_wt`` (``time`` plus the expected waiting time; see
+        :func:`add_waiting_times`).
     """
     if walking_speed <= 0:
         raise ValueError("walking_speed must be positive")

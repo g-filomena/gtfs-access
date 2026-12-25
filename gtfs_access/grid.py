@@ -1,4 +1,4 @@
-"""Spatial grid helpers for accessibility analysis."""
+"""Functions for creating spatial grids and assigning values to their cells."""
 
 from __future__ import annotations
 
@@ -29,16 +29,16 @@ def _normalise_study_area(study_area):
 
 
 def create_hex_grid(gdf: gpd.GeoDataFrame, side_length: float, study_area=None) -> gpd.GeoDataFrame:
-    """Create a hexagonal grid covering ``gdf`` and optionally clip it to ``study_area``.
+    """Create a hexagonal grid that covers ``gdf`` and, optionally, clip it to ``study_area``.
 
     Parameters
     ----------
     gdf:
-        GeoDataFrame providing CRS and bounds.
+        The GeoDataFrame that provides the CRS and the extent of the grid.
     side_length:
-        Hexagon side length in CRS units.
+        The length of the side of the hexagons, in the units of the CRS.
     study_area:
-        Optional clipping geometry. If provided, only intersecting hexagons are retained.
+        An optional geometry. When provided, only the hexagons that intersect it are kept.
     """
     side_length = _validate_positive_side_length(side_length)
     if gdf.empty:
@@ -85,7 +85,7 @@ def create_square_grid(
     side_length: float = 200,
     study_area=None,
 ) -> gpd.GeoDataFrame:
-    """Create a square grid covering ``gdf`` and optionally clip it to ``study_area``."""
+    """Create a square grid that covers ``gdf`` and, optionally, clip it to ``study_area``."""
     side_length = _validate_positive_side_length(side_length)
     if gdf.empty:
         return gpd.GeoDataFrame(geometry=[], crs=gdf.crs)
@@ -119,10 +119,10 @@ def assign_values_to_grid_cells(
     *,
     fill_empty: bool = True,
 ) -> gpd.GeoDataFrame:
-    """Assign mean point values to grid cells.
+    """Assign to each grid cell the mean value of the points that it contains.
 
-    ``other_gdf`` is expected to contain point geometries and ``value_column``. Empty cells are
-    optionally filled from the nearest non-empty cell.
+    ``other_gdf`` should contain point geometries and the column ``value_column``. Optionally,
+    the empty cells are assigned the value of the nearest non-empty cell.
     """
     if value_column not in other_gdf.columns:
         raise KeyError(f"{value_column!r} not found in other_gdf")
@@ -152,7 +152,7 @@ def assign_values_to_grid_cells(
 
 
 def fill_grid_from_nearest(grid: gpd.GeoDataFrame, column: str) -> gpd.GeoDataFrame:
-    """Fill the missing values of ``column`` with those of the nearest cell that has one."""
+    """Fill the missing values of ``column`` with the value of the nearest cell that has one."""
     grid = grid.copy()
     if column not in grid:
         raise KeyError(f"{column!r} not found in grid")

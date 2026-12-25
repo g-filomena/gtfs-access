@@ -136,6 +136,27 @@ def test_common_service_date_for_past_and_disjoint_feeds():
     assert ga.common_service_date([ending, later], weekday) == today - dt.timedelta(days=4)
 
 
+def test_common_service_date_when_only_holidays_are_left():
+    # ten services a day until yesterday, two from today to the end of the feed in ten days
+    today = dt.date.today()
+
+    def feed(reduced):
+        rows = [
+            (f"S{i}", f"{today + dt.timedelta(days=day):%Y%m%d}", 1)
+            for day in range(-30, 11)
+            for i in range(10 if day < 0 else reduced)
+        ]
+        columns = ["service_id", "date", "exception_type"]
+        return {"calendar_dates": pd.DataFrame(rows, columns=columns)}
+
+    weekday = (today.weekday() + 3) % 7
+    upcoming, last = today + dt.timedelta(days=3), today - dt.timedelta(days=4)
+    assert ga.common_service_date([feed(2)], weekday) == last
+    assert ga.common_service_date([feed(10), feed(2)], weekday) == last
+    assert ga.common_service_date([feed(8)], weekday) == upcoming  # a little less: still good
+    assert ga.common_service_date([feed(2)], weekday, start=today) == upcoming  # as asked
+
+
 def test_stops_without_names(tmp_path):
     path = _feed(
         tmp_path / "noname",
@@ -329,6 +350,25 @@ def test_fetch_retries_and_leaves_no_partial_file(tmp_path, monkeypatch):
     with pytest.raises(urllib.error.URLError):
         sources._download(source.url, tmp_path / "other.bin", attempts=0)
     assert not (tmp_path / "other.bin").exists()
+
+
+def test_fetch_refuses_a_web_page_in_place_of_the_file(tmp_path, monkeypatch):
+    # the Bus Open Data Service reports its problems in a page, with HTTP 200
+    from gtfs_access import sources
+
+    page = b"\n<!DOCTYPE html>\n<html><title>Problem with the service</title></html>"
+    answers = [page, b"PK data", page, page]
+    monkeypatch.setattr(
+        sources.urllib.request, "urlopen", lambda request, timeout: io.BytesIO(answers.pop(0))
+    )
+    monkeypatch.setattr(sources.time, "sleep", lambda seconds: None)
+    feed = tmp_path / "feed.zip"
+    sources._download("https://example.org/feed", feed)
+    assert feed.read_bytes() == b"PK data"
+    # still a page after the last attempt: an error, and the file already there is kept
+    with pytest.raises(urllib.error.URLError, match="web page instead of feed.zip"):
+        sources._download("https://example.org/feed", feed, attempts=2)
+    assert feed.read_bytes() == b"PK data" and [p.name for p in tmp_path.iterdir()] == ["feed.zip"]
 
 
 def test_route_serving_a_stop_twice_keeps_every_call():
