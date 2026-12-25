@@ -1,3 +1,6 @@
+import os
+import time
+
 import pandas as pd
 import pytest
 from shapely.geometry import box
@@ -73,6 +76,57 @@ def test_fetch_a_mobility_database_feed(catalog, monkeypatch):
         ga.mobility_database_source("mdb-4", mirror=False, folder=catalog)
     with pytest.raises(KeyError, match="mdb-99"):
         ga.mobility_database_source("mdb-99", folder=catalog)
+
+
+def test_replaced_by_is_the_id_of_a_feed(tmp_path):
+    # as the catalog writes them: 1, mdb-1, several, and ids of other catalogs
+    given = ["1", "mdb-1", "2|1", "4, 1", None, "tld-688"]
+    table = CATALOG.assign(data_type="gtfs", **{"redirect.id": given})
+    table.to_csv(tmp_path / gs.MOBILITY_DATABASE_CATALOG.filename, index=False)
+    found = ga.find_feeds(include_inactive=True, folder=tmp_path).set_index("feed")["replaced_by"]
+    ids = [found[f"mdb-{i}"] for i in range(1, 7)]
+    assert ids[:4] == ["mdb-1", "mdb-1", "mdb-2", "mdb-4"]
+    assert pd.isna(ids[4]) and ids[5] == "tld-688"
+
+
+def test_a_feed_on_disk_does_not_need_the_catalog(tmp_path, monkeypatch):
+    def download(url, path, attempts=3):
+        raise OSError("no network")
+
+    monkeypatch.setattr(gs, "_download", download)
+    (tmp_path / "mdb-1.zip").write_bytes(b"PK")
+    assert ga.fetch("mdb-1", tmp_path) == tmp_path / "mdb-1.zip"
+    with pytest.raises(OSError, match="no network"):
+        ga.fetch("mdb-1", tmp_path, refresh=True)
+    with pytest.raises(OSError, match="no network"):
+        ga.fetch("mdb-2", tmp_path)
+
+
+def test_an_old_catalog_is_used_when_it_cannot_be_updated(catalog, tmp_path, monkeypatch):
+    tries = []
+
+    def download(url, path, attempts=3):
+        tries.append(attempts)
+        raise OSError("no network")
+
+    monkeypatch.setattr(gs, "_download", download)
+    old = time.time() - 30 * 86400
+    os.utime(catalog / gs.MOBILITY_DATABASE_CATALOG.filename, (old, old))
+    with pytest.warns(UserWarning, match="could not be updated.*using the copy of"):
+        found = ga.find_feeds(point=(45.19, 5.72), folder=catalog)
+    assert found["feed"].tolist() == ["mdb-4", "mdb-1", "mdb-2"]
+    with pytest.raises(OSError, match="no network"):
+        ga.find_feeds(point=(45.19, 5.72), folder=tmp_path / "empty")
+    assert tries == [1, 3]  # no long wait when there is a copy to use
+
+
+@pytest.mark.parametrize("name", ["mdb-1.zip", "f-u0h0-tag.zip"])
+def test_cli_takes_a_file_named_as_a_feed_id(name, tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("TRANSITLAND_API_KEY", raising=False)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / name).write_bytes(b"PK")
+    main(["--folder", str(tmp_path / "data"), "fetch", name])
+    assert capsys.readouterr().out.strip() == name
 
 
 def test_transitland_feed_needs_a_key(tmp_path, monkeypatch):

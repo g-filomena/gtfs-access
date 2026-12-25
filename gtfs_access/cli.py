@@ -13,9 +13,10 @@ import pandas as pd
 def _feed_path(name: str, folder: str | None) -> Path:
     from .sources import SOURCES, fetch
 
-    if name in SOURCES or name.startswith(("mdb-", "f-")):
-        return fetch(name, folder)
     path = Path(name)
+    # a file may be named as a feed id: fetch itself writes mdb-1055.zip
+    if name in SOURCES or (name.startswith(("mdb-", "f-")) and not path.exists()):
+        return fetch(name, folder)
     if not path.exists():
         raise SystemExit(
             f"{name}: neither a source key (gtfs-access sources), a feed id (gtfs-access feeds) "

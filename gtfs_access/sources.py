@@ -15,6 +15,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import warnings
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -299,8 +300,28 @@ _CATALOG_COLUMNS = {
 
 
 def _catalog(folder=None, max_age_days: float = 7) -> pd.DataFrame:
-    """The GTFS feeds of the Mobility Database catalog, one row each."""
-    path = fetch(MOBILITY_DATABASE_CATALOG, folder, max_age_days=max_age_days)
+    """The GTFS feeds of the Mobility Database catalog, one row each.
+
+    When a copy too old cannot be downloaded again, it is used as it is, with a warning.
+    """
+    path = data_dir(folder) / MOBILITY_DATABASE_CATALOG.filename
+    old = path.exists()
+    try:
+        fetch(
+            MOBILITY_DATABASE_CATALOG,
+            folder,
+            max_age_days=max_age_days,
+            attempts=1 if old else 3,
+        )
+    except OSError as error:  # no network, or the server's errors
+        if not old:
+            raise
+        day = dt.date.fromtimestamp(path.stat().st_mtime)
+        warnings.warn(
+            f"the Mobility Database catalog could not be updated ({error}): using the copy "
+            f"of {day}",
+            stacklevel=3,
+        )
     table = pd.read_csv(path, dtype=str)
     table = table.loc[table["data_type"].eq("gtfs")]
     table = table[[column for column in _CATALOG_COLUMNS if column in table]].rename(
@@ -309,9 +330,9 @@ def _catalog(folder=None, max_age_days: float = 7) -> pd.DataFrame:
     table["feed"] = "mdb-" + table["feed"].astype(str)
     table["official"] = table["official"].eq("True")
     table["status"] = table["status"].fillna("active")
-    table["replaced_by"] = ("mdb-" + table["replaced_by"].str.split(",").str[0].str.strip()).where(
-        table["replaced_by"].notna()
-    )
+    # the first of them, as 1055 or mdb-1055; those of other catalogs (tld-688) stay as they are
+    replaced_by = table["replaced_by"].str.split(r"[,|]", regex=True).str[0].str.strip()
+    table["replaced_by"] = replaced_by.str.replace(r"^(\d+)$", r"mdb-\1", regex=True)
     for column in ("west", "south", "east", "north"):
         table[column] = pd.to_numeric(table[column], errors="coerce")
     return table.reset_index(drop=True)
@@ -343,7 +364,8 @@ def find_feeds(
     whose box the catalog does not know are left out then. ``country`` (ISO code, ``"FR"``)
     keeps the feeds of one country: international lines give some feeds boxes as wide as a
     continent. The catalog of MobilityData
-    (``MOBILITY_DATABASE_CATALOG``, CC0) is downloaded once and again after ``max_age_days``.
+    (``MOBILITY_DATABASE_CATALOG``, CC0) is downloaded once and again after ``max_age_days``;
+    if that fails, the copy already there is used, with a warning.
 
     Returns one row per feed: ``feed`` (its id, such as ``mdb-1055``: ``fetch("mdb-1055")``
     downloads it), ``provider``, ``name``, ``country``, ``subdivision``, ``municipality``,
@@ -351,8 +373,9 @@ def find_feeds(
     ``latest`` (MobilityData's copy), ``licence_url``, ``replaced_by`` and the bounding box.
     The smallest boxes come first, the local feeds before the national ones, and the
     official among equals. Feeds deprecated (replaced by another, in ``replaced_by``) or inactive are
-    left out, unless ``include_inactive``. Each feed has a licence of its own: check it
-    before publishing what you make with it.
+    left out, unless ``include_inactive``; a ``replaced_by`` that does not start with
+    ``mdb-`` (``tld-688``) is not in the catalog, and ``fetch`` does not know it. Each feed
+    has a licence of its own: check it before publishing what you make with it.
     """
     if sum(value is not None for value in (area, point, bbox)) > 1:
         raise ValueError("give one of area, point and bbox")
@@ -575,6 +598,14 @@ def _download(url: str, path: Path, *, attempts: int = 3, wait: float = 10.0) ->
             time.sleep(wait * 2**attempt)
 
 
+def _is_fresh(path: Path, max_age_days: float | None) -> bool:
+    """Whether ``path`` is there and no older than ``max_age_days`` (None: any age)."""
+    if not path.exists():
+        return False
+    age_days = (dt.datetime.now().timestamp() - path.stat().st_mtime) / 86400
+    return max_age_days is None or age_days <= max_age_days
+
+
 def fetch(
     source: str | DataSource,
     folder: str | os.PathLike | None = None,
@@ -596,12 +627,15 @@ def fetch(
     all, waiting longer each time; the file is replaced only once a download completes.
     """
     if isinstance(source, str):
+        if source.startswith("mdb-") and not refresh:
+            # already here: no need of the catalog, which may be due for another download
+            path = data_dir(folder) / f"{source}.zip"
+            if _is_fresh(path, max_age_days):
+                return path
         source = _known_source(source, folder)
     path = data_dir(folder) / source.filename
-    if path.exists() and not refresh:
-        age_days = (dt.datetime.now().timestamp() - path.stat().st_mtime) / 86400
-        if max_age_days is None or age_days <= max_age_days:
-            return path
+    if not refresh and _is_fresh(path, max_age_days):
+        return path
 
     url = source.download_url()
     request_url = url
