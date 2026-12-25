@@ -1,31 +1,45 @@
 gtfs-access
 ===========
 
-Public transport accessibility from GTFS feeds, with GeoDataFrames in and out:
+**gtfs-access** is a Python package for measuring public transport accessibility from GTFS
+feeds. It computes the Public Transport Accessibility Levels (PTAL) of Transport for London,
+the supply of services, multiplex networks, and the accessibility to jobs, schools or other
+opportunities.
 
-- **PTAL** as Transport for London computes it (access index by mode, bands 0–6b), with
-  parameters you can change for other cities;
-- **service supply**: stops and routes with their frequency in a time window, service dates
-  from ``calendar`` and ``calendar_dates``, and a route-stop graph with headways and ride
-  times;
-- **corridors**: public transport frequency on street segments, and origin–destination
-  desire lines;
-- **multiplex networks**: the walking network plus one layer per mode, with travel times,
-  isochrones, centrality and resilience measures.
+The package works with GTFS feeds provided by the user or downloaded from open data portals,
+and with walking networks obtained from OpenStreetMap through OSMnx. Layers are provided and
+returned as GeoPandas GeoDataFrames.
+
+From one or more GTFS feeds and a walking network, gtfs-access computes:
+
+- **PTAL**: the access index, total and by mode, and the bands from 0 to 6b, following the
+  method of Transport for London. The parameters can be changed for other cities.
+- **Service supply**: stops and routes with their frequency in a given time window, and a
+  route-stop graph with headways and ride times.
+- **Corridors**: the frequency of public transport on each street segment, and desire lines
+  between origins and destinations.
+- **Multiplex networks**: the walking network plus one layer for each public transport mode.
+  They are used for computing travel times, isochrones, centrality and resilience measures.
+- **Accessibility to opportunities**: the jobs, schools or shops that can be reached from each
+  place, either on the multiplex network or on the timetable of a given day.
+- **Equity**: Lorenz curve, Gini index and Palma ratio, to measure how accessibility is
+  distributed among places or people.
 
 Installation
 ------------
 
 .. code-block:: bash
 
-   pip install git+https://github.com/g-filomena/gtfs-access
+   pip install gtfs-access
 
-It needs Python 3.10+, with pandas, GeoPandas, Shapely, NetworkX, SciPy and Matplotlib.
-Once it is installed, the ``igraph`` extra makes ``multiplex_centrality`` much faster:
+gtfs-access requires Python 3.10 or later. The core install includes pandas, GeoPandas,
+Shapely, NetworkX, SciPy and Matplotlib. Use extras for the other dependencies:
 
 .. code-block:: bash
 
-   pip install "gtfs-access[igraph]"
+   pip install "gtfs-access[osm]"     # walking networks, boundaries and stations from OpenStreetMap
+   pip install "gtfs-access[igraph]"  # much faster betweenness and closeness centrality
+   pip install "gtfs-access[r5]"      # routing with R5 (it also requires Java 21)
 
 Typical use
 -----------
@@ -49,8 +63,9 @@ Typical use
    m_nodes, m_edges = ga.build_multiplex(nodes, edges, routes, stops_gdf=stops)
    times = ga.travel_times(m_nodes, m_edges, origin_point)  # minutes, with expected waits
 
-The User Guide goes through both on Milan, from open data, and validates ``compute_ptal``
-against TfL's PTAL grid for London.
+The User Guide contains a set of notebooks that show how to compute PTAL, service supply and
+multiplex networks for Milan, and the jobs that can be reached in the Liverpool City Region and in
+Grenoble. In addition, ``compute_ptal`` is validated against the PTAL grid of TfL for London.
 
 Documentation content
 ---------------------

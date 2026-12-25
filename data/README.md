@@ -1,11 +1,11 @@
 # data
 
-Downloads and outputs, outside git (only this README is tracked).
+This folder contains the downloads and the outputs, which are not tracked in git (except for this README).
 
-`gtfs_access.fetch` downloads open feeds here, unless given another folder or
-`$GTFS_ACCESS_DATA`. Next to each file it writes `<file>.source.json` with the URL, the
-publisher, the licence, the attribution and the download time. `walk_network` keeps the
-OpenStreetMap HTTP cache in `osm_cache/`.
+By default, `gtfs_access.fetch` downloads the open feeds to this folder. The user can provide another folder, also
+through `$GTFS_ACCESS_DATA`. Next to each file, the function writes `<file>.source.json` with the URL, the publisher,
+the licence, the attribution and the time of the download. `walk_network` saves the HTTP cache of OpenStreetMap in
+`osm_cache/`.
 
 ## Sources
 
@@ -20,26 +20,24 @@ OpenStreetMap HTTP cache in `osm_cache/`.
 | `naptan` | Stops and stations of Great Britain, with coordinates | Department for Transport, [NaPTAN](https://beta-naptan.dft.gov.uk/) | [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/) |
 | (OSMnx) | Walking networks, boundaries, stations | [OpenStreetMap](https://www.openstreetmap.org/copyright) | [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/), "© OpenStreetMap contributors" |
 
-`gtfs_access.sources_table()` gives the same list, with the attribution text of each source.
+The function `gtfs_access.sources_table()` returns the same list, with the attribution of each source.
 
-`uk_rail` needs a Transitland API key: sign in at [transit.land](https://www.transit.land),
-create a key (the free plan is enough) and set it in the `TRANSITLAND_API_KEY` environment
-variable. `fetch` sends it with the request and never writes it to disk. Without a key, the
-National Rail timetable in CIF (from Network Rail Open Data or the National Rail Data
-Portal) can be turned into GTFS with `cif_to_gtfs`.
+`uk_rail` requires a Transitland API key. To obtain it, sign in at [transit.land](https://www.transit.land) and create a
+key (the free plan is sufficient). The key has to be provided in the `TRANSITLAND_API_KEY` environment variable. `fetch`
+sends it with the request and never writes it to disk. If a key is not available, the National Rail timetable in CIF
+(from Network Rail Open Data or the National Rail Data Portal) can be converted into GTFS with `cif_to_gtfs`.
 
 ## Folders
 
-- `milano/`: the ATM and Trenord feeds (`fetch`), the Comune boundary and the walking
-  networks from OpenStreetMap (`walk.gpkg`, `walk_centre.gpkg`) for the notebooks; the 2025
-  feeds and the earlier multiplex and isochrone outputs (`feeds_2025/`, `outputs/`).
-- `london/`: the BODS London feed, TfL's 2015 PTAL grid and the OpenStreetMap walking network
-  and stations, for the validation.
-- `lcr/`: Liverpool City Region. The BODS North West feed and the walking network
-  (`walk.gpkg`) for `examples/run_lcr_ptal.py`, whose outputs go in `outputs/ptal_<date>/`.
-  Kept from earlier work: the census layers (`LCR-*.gpkg`), the 2025 GTFS zips
-  (`feeds_2025/`, with the expired 2021 rail feed), the earlier walking network
-  (`network/`) and outputs (`outputs/ptal/`).
-- `uk_rail.zip`, `naptan_stops.csv`, `ons_combined_authorities.geojson`: national
-  downloads, shared by the areas.
-- `osm_cache/`: OSMnx's HTTP cache.
+- `milano/` contains the data used in the notebooks: the ATM and Trenord feeds (`fetch`), the boundary of the Comune and
+  the walking networks from OpenStreetMap (`walk.gpkg`, `walk_centre.gpkg`). It also contains the 2025 feeds and the
+  previous multiplex and isochrone outputs (`feeds_2025/`, `outputs/`).
+- `london/` contains the data used in the validation: the BODS London feed, TfL's 2015 PTAL grid, and the walking
+  network and the stations from OpenStreetMap.
+- `lcr/` refers to the Liverpool City Region. It contains the BODS North West feed and the walking network (`walk.gpkg`)
+  used in `examples/run_lcr_ptal.py`, whose outputs are saved in `outputs/ptal_<date>/`. It also contains some data from
+  previous work: the census layers (`LCR-*.gpkg`), the 2025 GTFS zips (`feeds_2025/`, with the expired 2021 rail feed),
+  the previous walking network (`network/`) and its outputs (`outputs/ptal/`).
+- `uk_rail.zip`, `naptan_stops.csv` and `ons_combined_authorities.geojson` are national files, used for more than one
+  area.
+- `osm_cache/` is the HTTP cache of OSMnx.

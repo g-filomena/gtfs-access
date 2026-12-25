@@ -1,20 +1,20 @@
-"""Where people live and work, from the census: helpers for the example notebooks.
+"""Functions for obtaining residents and workplaces from the census, used in the example notebooks.
 
-Not part of gtfs-access. Each country publishes its census in its own way, and the
-services change, so these readers live next to the notebooks that use them; copy this
-file next to your own notebook to use them too.
+They are not part of gtfs-access. In fact, each country publishes its census in a different way,
+and the services change over time. For this reason, these functions are kept next to the
+notebooks that use them. To use them in another notebook, copy this file next to it.
 
-- :func:`istat_sections` and :func:`istat_workplaces`: Italy's census sections, with
-  their residents (2021) and workers (2011), for the Milan notebook;
-- :func:`ons_output_areas` and :func:`ons_workplace_population`: the Output Areas of
-  England and Wales, with their residents and workers (Census 2021), for the Liverpool
-  City Region notebook;
-- :func:`insee_grid`, :func:`sirene_workplaces` and :func:`epci_boundary`: France's 200 m
-  grid of residents and incomes (INSEE, Filosofi 2021), its establishments with their
-  employees (INSEE, Sirene) and the boundaries of its groupings of municipalities, for the
-  Grenoble notebook.
+- :func:`istat_sections` and :func:`istat_workplaces` return the census sections of Italy, with
+  their residents (2021) and workers (2011). They are used in the Milan notebook.
+- :func:`ons_output_areas` and :func:`ons_workplace_population` return the Output Areas of
+  England and Wales, with their residents and workers (Census 2021). They are used in the
+  Liverpool City Region notebook.
+- :func:`insee_grid`, :func:`sirene_workplaces` and :func:`epci_boundary` return the 200 m grid
+  of France with residents and incomes (INSEE, Filosofi 2021), the establishments with their
+  employees (INSEE, Sirene) and the boundaries of the groupings of municipalities. They are used
+  in the Grenoble notebook.
 
-:func:`gtfs_access.areal_interpolation` moves their counts to the cells of a grid.
+Use :func:`gtfs_access.areal_interpolation` to transfer the counts to the cells of a grid.
 """
 
 from __future__ import annotations
@@ -113,7 +113,7 @@ middle of the band (00: none; 01: 1 or 2; 02: 3 to 5; ...; 53: 10,000 or more)."
 
 
 def epci_source(code: str) -> DataSource:
-    """The boundary of a French grouping of municipalities (EPCI), by its SIREN code."""
+    """Return the source of the boundary of a French EPCI, from its SIREN code."""
     return DataSource(
         key=f"france_epci_{code}",
         title=f"Contour de l'EPCI {code} (API Découpage administratif)",
@@ -130,7 +130,7 @@ def epci_source(code: str) -> DataSource:
 
 
 def istat_source(region: int, year: int = 2021) -> DataSource:
-    """The census sections of an Italian region (ISTAT, basi territoriali 2021 or 2011)."""
+    """Return the source of the census sections of an Italian region (ISTAT, 2021 or 2011)."""
     if year == 2021:
         return DataSource(
             key=f"istat_sections_2021_r{region:02d}",
@@ -256,7 +256,7 @@ are not in the package's own ``SOURCES``."""
 
 
 def _area(area) -> gpd.GeoSeries:
-    """``area`` as a GeoSeries: a GeoDataFrame or GeoSeries, or a geometry in EPSG:4326."""
+    """Return ``area`` as a GeoSeries, from a GeoDataFrame, a GeoSeries or a geometry in EPSG:4326."""
     if isinstance(area, BaseGeometry):
         return gpd.GeoSeries([area], crs=4326)
     if isinstance(area, gpd.GeoDataFrame):
@@ -276,16 +276,16 @@ def _finish(frame: gpd.GeoDataFrame, area: gpd.GeoSeries, crs, attribution: str)
 
 
 def istat_sections(area, region: int | str, crs=None, *, folder=None) -> gpd.GeoDataFrame:
-    """The census sections of an Italian region (ISTAT, 2021) that intersect ``area``.
+    """Download the census sections of an Italian region (ISTAT, 2021) that intersect ``area``.
 
-    ``region`` is a name of ``ISTAT_REGIONS`` or its code (Lombardia: 3). Returns
-    ``SEZ21_ID`` (the section), ``PRO_COM`` (the municipality), ``population`` and
-    ``households`` on 31 December 2021, in ``crs`` (WGS 84 / UTM 32N, EPSG:32632, by
-    default). The region's file is about 60 MB.
+    ``region`` is a name in ``ISTAT_REGIONS`` or its code (Lombardia: 3). The function returns
+    ``SEZ21_ID`` (the section), ``PRO_COM`` (the municipality), ``population`` and ``households``
+    on 31 December 2021, in ``crs`` (WGS 84 / UTM 32N, EPSG:32632, by default). The file of a
+    region is about 60 MB.
 
-    The fictitious sections ``888888x``, which hold the residents of no fixed abode at a
-    conventional address (8,545 people in Milan, on a polygon of 100 m² at the town hall),
-    are left out: they do not live where the polygon lies.
+    The fictitious sections ``888888x`` are left out. They contain the residents of no fixed
+    abode, registered at a conventional address (in Milan, 8,545 people on a polygon of 100 m² at
+    the town hall), who do not live at that location.
     """
     code = ISTAT_REGIONS[region] if isinstance(region, str) else int(region)
     key = f"istat_sections_2021_r{code:02d}"
@@ -303,15 +303,17 @@ def istat_sections(area, region: int | str, crs=None, *, folder=None) -> gpd.Geo
 
 
 def istat_workplaces(area, region: int | str, crs=None, *, folder=None) -> gpd.GeoDataFrame:
-    """Where people work in an Italian region: workers by census section (ISTAT, 2011).
+    """Download the number of workers by census section in an Italian region (ISTAT, 2011).
 
-    The 2011 census of industry and services counted the workers (addetti) of every local
-    unit of firms, public institutions and non-profits by census section; the later
-    censuses give them by municipality only. Returns the 2011 sections that intersect
-    ``area`` with ``SEZ2011``, ``PRO_COM``, ``workers`` (all), ``firm_workers``,
-    ``public_workers`` and ``nonprofit_workers`` and ``units`` (local units), in ``crs``
-    (WGS 84 / UTM 32N by default). The files are about 25 MB for all of Italy, and 45 MB
-    for the boundaries of a region such as Lombardy. Milan had 882,774 workers.
+    The 2011 census of industry and services counted the workers (addetti) of each local unit of
+    firms, public institutions and non-profits by census section. The following censuses only
+    provide them by municipality.
+
+    The function returns the 2011 sections that intersect ``area``, with ``SEZ2011``,
+    ``PRO_COM``, ``workers`` (all), ``firm_workers``, ``public_workers``, ``nonprofit_workers``
+    and ``units`` (local units), in ``crs`` (WGS 84 / UTM 32N by default). The files are about 25
+    MB for all of Italy, and 45 MB for the boundaries of a region such as Lombardy. As a
+    reference, Milan had 882,774 workers.
     """
     code = ISTAT_REGIONS[region] if isinstance(region, str) else int(region)
     key = f"istat_sections_2011_r{code:02d}"
@@ -356,7 +358,7 @@ def istat_workplaces(area, region: int | str, crs=None, *, folder=None) -> gpd.G
 
 
 def _output_area_boundaries(area: gpd.GeoSeries, folder) -> gpd.GeoDataFrame:
-    """Output Area boundaries over the bounding box of ``area``, from the ONS's service."""
+    """Download the Output Area boundaries in the bounding box of ``area``, from the ONS."""
     left, bottom, right, top = area.to_crs(4326).total_bounds
     # rounded outwards, to about 10 m, so that the cached file serves the same area again
     west, south = np.floor(left * 1e4) / 1e4, np.floor(bottom * 1e4) / 1e4
@@ -408,9 +410,9 @@ def _output_area_boundaries(area: gpd.GeoSeries, folder) -> gpd.GeoDataFrame:
 
 
 def _arcgis_page(url: str, *, attempts: int = 3, wait: float = 10.0) -> dict:
-    """A page of an ArcGIS query, retried when the network or the service fails.
+    """Request a page of an ArcGIS query, and try again when the network or the service fails.
 
-    ArcGIS reports its errors in the body of an answer, with HTTP 200: ``{"error": ...}``.
+    ArcGIS returns its errors in the body of the answer, with HTTP 200: ``{"error": ...}``.
     """
     for attempt in range(attempts):
         try:
@@ -428,11 +430,12 @@ def _arcgis_page(url: str, *, attempts: int = 3, wait: float = 10.0) -> dict:
 
 
 def ons_output_areas(area, crs=None, *, folder=None) -> gpd.GeoDataFrame:
-    """The Output Areas of England and Wales that intersect ``area``, with their residents.
+    """Download the Output Areas of England and Wales that intersect ``area``, with their residents.
 
-    Boundaries from the ONS Open Geography Portal (December 2021, generalised to 20 m),
-    residents from the 2021 Census (table TS001, through Nomis). Returns ``OA21CD``,
-    ``LSOA21CD``, ``LSOA21NM`` and ``population``, in ``crs`` (WGS 84 by default).
+    The boundaries are obtained from the ONS Open Geography Portal (December 2021, generalised to
+    20 m), and the residents from the 2021 Census (table TS001, through Nomis). The function
+    returns ``OA21CD``, ``LSOA21CD``, ``LSOA21NM`` and ``population``, in ``crs`` (WGS 84 by
+    default).
     """
     area = _area(area)
     boundaries = _output_area_boundaries(area, folder)
@@ -453,13 +456,13 @@ def ons_output_areas(area, crs=None, *, folder=None) -> gpd.GeoDataFrame:
 
 
 def ons_workplace_population(area, crs=None, *, folder=None) -> gpd.GeoDataFrame:
-    """Where people work in England and Wales: the workers of each Output Area (Census 2021).
+    """Download the number of workers in each Output Area of England and Wales (Census 2021).
 
-    The usual residents aged 16 and over whose workplace lies in each Output Area (table
-    WP001, through Nomis), on the boundaries of :func:`ons_output_areas`. Returns
-    ``OA21CD``, ``LSOA21CD``, ``LSOA21NM`` and ``workers``, in ``crs`` (WGS 84 by default).
-    The census was taken in March 2021, when many worked from home: they count where they
-    live.
+    These are the usual residents aged 16 and over whose workplace is in the Output Area (table
+    WP001, through Nomis). The boundaries are the ones of :func:`ons_output_areas`. The function
+    returns ``OA21CD``, ``LSOA21CD``, ``LSOA21NM`` and ``workers``, in ``crs`` (WGS 84 by
+    default). The census took place in March 2021, when many people worked from home; they are
+    counted where they live.
     """
     area = _area(area)
     boundaries = _output_area_boundaries(area, folder)
@@ -476,28 +479,37 @@ def ons_workplace_population(area, crs=None, *, folder=None) -> gpd.GeoDataFrame
 
 
 def epci_boundary(code: str, crs=None, *, folder=None) -> gpd.GeoDataFrame:
-    """The boundary of a French grouping of municipalities (EPCI): ``nom``, ``code`` and
-    ``population``, in ``crs`` (WGS 84 by default). Grenoble-Alpes-Métropole: 200040715."""
+    """Download the boundary of a French grouping of municipalities (EPCI).
+
+    The function returns ``nom``, ``code`` and ``population``, in ``crs`` (WGS 84 by default).
+    For example, the code of Grenoble-Alpes-Métropole is 200040715.
+    """
     frame = gpd.read_file(fetch(epci_source(code), folder))
     frame.attrs["attribution"] = epci_source(code).attribution
     return frame.to_crs(crs) if crs is not None else frame
 
 
 def insee_grid(area, crs=None, *, folder=None) -> gpd.GeoDataFrame:
-    """The inhabited 200 m cells of France's grid that intersect ``area`` (INSEE, Filosofi 2021).
+    """Download the inhabited 200 m cells of France that intersect ``area`` (INSEE, 2021).
 
-    Returns the cells as squares with ``idcar_200m``, ``population`` (``ind``: residents),
-    ``households`` (``men``), ``poor_households`` (``men_pauv``: below the poverty line, 60%
-    of the median standard of living), ``living_standard`` (``ind_snv`` over ``ind``: the
-    mean yearly standard of living of the residents, in euros) and the other counts of the
-    file under their own names (households by size and tenure, dwellings by age, residents
-    by age), in ``crs`` (ETRS89-LAEA, EPSG:3035, by default). The cells with fewer than 11
-    households carry values imputed from their neighbours (``i_est_200`` 1). The file is
-    about 90 MB, for all of metropolitan France.
+    The source is Filosofi 2021. The function returns the cells as squares, in ``crs``
+    (ETRS89-LAEA, EPSG:3035, by default), with:
 
-    Only metropolitan France is read: Martinique and La Réunion, in the same file, have grids
-    of their own, in other projections. An area outside metropolitan France raises
-    ValueError rather than give no one.
+    - ``idcar_200m``;
+    - ``population`` (``ind``: residents) and ``households`` (``men``);
+    - ``poor_households`` (``men_pauv``: below the poverty line, i.e. 60% of the median standard
+      of living);
+    - ``living_standard`` (``ind_snv`` over ``ind``: the mean yearly standard of living of the
+      residents, in euros);
+    - the other counts of the file, with their original names (households by size and tenure,
+      dwellings by age, residents by age).
+
+    The values of the cells with fewer than 11 households are imputed from their neighbours
+    (``i_est_200`` is 1). The file is about 90 MB, for all of metropolitan France.
+
+    Only metropolitan France is supported. In fact, Martinique and La Réunion are included in the
+    same file, but their grids have different projections. When the area is outside metropolitan
+    France, the function raises a ValueError.
     """
     area = _area(area)
     west, south, east, north = area.to_crs(3035).total_bounds
@@ -530,16 +542,18 @@ def insee_grid(area, crs=None, *, folder=None) -> gpd.GeoDataFrame:
 
 
 def sirene_workplaces(area, crs=None, *, folder=None) -> gpd.GeoDataFrame:
-    """Where people work in France: the establishments of Sirene with employees, as points.
+    """Download the establishments with employees in France, as points (INSEE, Sirene).
 
-    The active establishments (``etatAdministratif`` A) with at least one employee in their
-    latest headcount band, within the bounding box of ``area``, from INSEE's Sirene as
-    geocoded by Opendatasoft. Returns ``workers`` (the middle of the band: see
-    ``SIRENE_EMPLOYEES``), ``band`` (its code), ``section`` (the activity, NAF section) and
-    the point, in ``crs`` (WGS 84 by default); not the names of the establishments, some of
-    which are people's. Only employees count (not the self-employed), at the address of
-    their establishment, as last declared to INSEE: a firm may declare its staff at its
-    head office.
+    The function returns the active establishments (``etatAdministratif`` A) with at least one
+    employee in their latest headcount band, within the bounding box of ``area``. The data is the
+    Sirene register of INSEE, as geocoded by Opendatasoft. The columns are ``workers`` (the
+    middle of the band: see ``SIRENE_EMPLOYEES``), ``band`` (its code), ``section`` (the
+    activity, NAF section) and the point, in ``crs`` (WGS 84 by default). The names of the
+    establishments are not included, since some of them are names of people.
+
+    Only employees are counted, not the self-employed. They are located at the address of their
+    establishment, as last declared to INSEE. As a consequence, all the staff of a firm may be
+    located at its head office.
     """
     area = _area(area)
     left, bottom, right, top = area.to_crs(4326).total_bounds

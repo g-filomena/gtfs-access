@@ -3,25 +3,29 @@
 API reference
 =============
 
-The public API of ``gtfs_access``. GTFS reading, PTAL, service supply, corridors and
-multiplex networks are gtfs-access's own; file reading and CRS handling are left to
-GeoPandas, graph algorithms to SciPy, NetworkX and, optionally, igraph.
+This page describes the functions and the classes of ``gtfs_access``. The package includes its own
+functions for reading GTFS feeds and for computing PTAL, service supply, corridors and multiplex
+networks. It relies on GeoPandas for reading files and managing CRSs, and on SciPy, NetworkX and,
+optionally, igraph for the graph algorithms.
 
 .. currentmodule:: gtfs_access
 
 Data sources
 ------------
 
-Open feeds, with their publisher and licence
-(``SOURCES``, ``BODS_REGIONS``). ``fetch`` keeps each download with a ``.source.json``
-recording where it came from and under which licence. The National Rail GTFS (``uk_rail``)
-needs a free Transitland API key in the ``TRANSITLAND_API_KEY`` environment variable.
+The package includes a list of open feeds, with their publisher and licence (``SOURCES``,
+``BODS_REGIONS``). The function ``fetch`` downloads them and saves, next to each file, a
+``.source.json`` that describes its origin and its licence. The National Rail GTFS (``uk_rail``)
+requires a free Transitland API key in the ``TRANSITLAND_API_KEY`` environment variable.
 
-Feeds elsewhere: ``find_feeds`` searches the catalog of the Mobility Database
-(``MOBILITY_DATABASE_CATALOG``, no account needed), or Transitland with an API key
-(``catalog="transitland"``), for the feeds that cover an area, and
-``fetch`` downloads one by its id (``fetch("mdb-1055")``), or a Transitland feed by its
-Onestop ID (``fetch("f-u0h0-tag")``, with the API key).
+For other areas, the function ``find_feeds`` returns the feeds that cover the case-study area. Choose
+between the following catalogs:
+
+- the Mobility Database (``MOBILITY_DATABASE_CATALOG``), which does not require an account;
+- Transitland (``catalog="transitland"``), which requires an API key.
+
+The feeds can then be downloaded with ``fetch``, by using their id (``fetch("mdb-1055")``) or, for
+Transitland, their Onestop ID (``fetch("f-u0h0-tag")``, with the API key).
 
 .. autosummary::
    :toctree: api/
@@ -38,8 +42,9 @@ Onestop ID (``fetch("f-u0h0-tag")``, with the API key).
 OpenStreetMap
 -------------
 
-Walking networks and boundaries through OSMnx (``pip install gtfs-access[osm]``). Results
-made from OpenStreetMap must credit its contributors: ``OSM_ATTRIBUTION``.
+These functions download walking networks, boundaries and other features through OSMnx
+(``pip install gtfs-access[osm]``). Any result based on OpenStreetMap must credit its contributors;
+the text of the attribution is available in ``OSM_ATTRIBUTION``.
 
 .. autosummary::
    :toctree: api/
@@ -52,8 +57,9 @@ made from OpenStreetMap must credit its contributors: ``OSM_ATTRIBUTION``.
 National Rail timetables
 ------------------------
 
-The National Rail timetable (CIF, from Network Rail Open Data or the National Rail Data Portal) as GTFS, with the stations
-placed by NaPTAN.
+These functions convert the National Rail timetable (CIF) into GTFS. The timetable can be obtained from
+Network Rail Open Data or from the National Rail Data Portal, while the location of the stations is
+obtained from NaPTAN.
 
 .. autosummary::
    :toctree: api/
@@ -64,10 +70,10 @@ placed by NaPTAN.
 GTFS feeds
 ----------
 
-Read feeds, choose the services of a day and the trips of a time window, and turn them into
-routes and stops with their frequency. ``PTAL_AM_PEAK`` is TfL's AM peak window,
-08:15–09:15. Reading a feed fills the times left blank at stops that are not timepoints, and
-turns the trips of ``frequencies.txt`` into one trip per departure.
+These functions read the feeds, select the services of a day and the trips of a time window, and
+return routes and stops with their frequency. ``PTAL_AM_PEAK`` is the morning peak used by TfL
+(08:15–09:15). When a feed is read, the times that are blank at stops that are not timepoints are
+interpolated, and the trips of ``frequencies.txt`` are converted into one trip per departure.
 
 .. autosummary::
    :toctree: api/
@@ -95,7 +101,7 @@ turns the trips of ``frequencies.txt`` into one trip per departure.
 Modes
 -----
 
-GTFS route types, basic and extended, and their modes (``ROUTE_TYPE_MODES``).
+These functions return the mode of the GTFS route types, basic and extended (``ROUTE_TYPE_MODES``).
 
 .. autosummary::
    :toctree: api/
@@ -106,8 +112,8 @@ GTFS route types, basic and extended, and their modes (``ROUTE_TYPE_MODES``).
 PTAL
 ----
 
-TfL's Public Transport Accessibility Levels. ``PTAL_BANDS`` holds the upper bound of the
-access index of each band.
+These functions compute the Public Transport Accessibility Levels of TfL. ``PTAL_BANDS`` contains the
+upper limit of the access index of each band.
 
 .. autosummary::
    :toctree: api/
@@ -118,6 +124,8 @@ access index of each band.
 
 Grids
 -----
+
+These functions create the grids used in the analysis and assign values to their cells.
 
 .. autosummary::
    :toctree: api/
@@ -130,8 +138,9 @@ Grids
 Maps
 ----
 
-Grid values as smoothed surfaces with filled contours: the PTAL access index in its bands
-(``PTAL_LEVELS``) and travel times as isochrones (``ISOCHRONE_LEVELS``).
+These functions plot the values of a grid as smoothed surfaces with filled contours. The PTAL access
+index is represented through its bands (``PTAL_LEVELS``) and the travel times through isochrones
+(``ISOCHRONE_LEVELS``).
 
 .. autosummary::
    :toctree: api/
@@ -142,6 +151,8 @@ Grid values as smoothed surfaces with filled contours: the PTAL access index in 
 
 Service supply and corridors
 ----------------------------
+
+These functions describe the service available at each stop, during the day and along the streets.
 
 .. autosummary::
    :toctree: api/
@@ -157,6 +168,8 @@ Service supply and corridors
 Walking networks
 ----------------
 
+These functions connect points to the walking network and compute distances along it.
+
 .. autosummary::
    :toctree: api/
 
@@ -167,6 +180,9 @@ Walking networks
 
 Multiplex networks
 ------------------
+
+These functions build networks that combine walking and public transport, and compute travel times on
+them.
 
 .. autosummary::
    :toctree: api/
@@ -180,7 +196,12 @@ Multiplex networks
 Accessibility to opportunities
 ------------------------------
 
-Jobs, schools or shops reachable from each place, on a multiplex network or on foot.
+These functions measure how many opportunities (e.g. jobs, schools, shops) can be reached from each
+place, on a multiplex network or on foot. The travel times can be computed in two ways:
+
+- ``travel_time_matrix`` uses a multiplex network and expected waiting times;
+- ``timetable_travel_time_matrix`` uses the timetable of a day, for every departure in a time window. It
+  is based on RAPTOR or on R5, through r5py (``pip install gtfs-access[r5]``).
 
 .. autosummary::
    :toctree: api/
@@ -192,15 +213,12 @@ Jobs, schools or shops reachable from each place, on a multiplex network or on f
    nearest_opportunity
    floating_catchment
 
-``travel_time_matrix`` routes on a multiplex network, with expected waits;
-``timetable_travel_time_matrix`` follows the day's timetable with RAPTOR, or with R5 through
-r5py (``pip install gtfs-access[r5]``), at every departure of a window.
+Timetable
+---------
 
-On the timetable
-----------------
-
-``prepare_timetable`` reads the feeds and places the stops on the walking network once; the
-matrices, itineraries and isochrones then route on it at any time of its span.
+The function ``prepare_timetable`` reads the feeds and places the stops on the walking network only
+once. Travel times, itineraries and isochrones can then be computed for any time included in the
+timetable.
 
 .. autosummary::
    :toctree: api/
@@ -213,10 +231,11 @@ matrices, itineraries and isochrones then route on it at any time of its span.
 Population and workplaces
 -------------------------
 
-``areal_interpolation`` moves counts of people (residents, workers) from census areas to
-an analysis grid. Reading the census itself is left to the notebooks: each country
-publishes it in its own way, and ``docs/notebooks/census.py`` reads those of Italy (ISTAT),
-England and Wales (ONS) and France (INSEE) for the examples.
+The function ``areal_interpolation`` transfers the number of people (e.g. residents, workers) from the
+census areas to the cells of a grid. The package does not include functions for downloading census data,
+since each country publishes them in a different way. For the examples,
+``docs/notebooks/census.py`` obtains the data of Italy (ISTAT), England and Wales (ONS) and France
+(INSEE).
 
 .. autosummary::
    :toctree: api/
@@ -226,7 +245,7 @@ England and Wales (ONS) and France (INSEE) for the examples.
 Equity
 ------
 
-How evenly accessibility is shared among places or people.
+These functions measure how accessibility is distributed across places or people.
 
 .. autosummary::
    :toctree: api/
@@ -238,6 +257,9 @@ How evenly accessibility is shared among places or people.
 
 Centrality and resilience
 -------------------------
+
+These functions compute the centrality of the nodes of a multiplex network, and the effects of removing
+some of its edges, such as a mode or a route.
 
 .. autosummary::
    :toctree: api/
