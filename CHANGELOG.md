@@ -181,8 +181,7 @@
 - `gtfs_time_to_minutes` converts each distinct time only once. Therefore, reading a feed with a time window takes
   half of the time (20 seconds instead of 42 for ATM and Trenord).
 - The tests run on Linux, Windows and macOS through GitHub Actions. One of the jobs compares RAPTOR with R5 on a
-  small feed. The notebooks are checked for functions that no longer exist, and they are run once a month, each in
-  its own job (`notebooks.yml`).
+  small feed. The notebooks are checked for functions that no longer exist.
 - Notebooks: one analyses the jobs within reach in the entire Liverpool City Region, also by borough. A new one
   analyses Grenoble, for all the residents and for the households in poverty, on foot and by wheelchair.
 
